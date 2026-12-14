@@ -5,9 +5,18 @@ declare(strict_types=1);
  * Import entries and media from plain files, in the format export.php
  * writes. Command line only, run as the owner of data/ (see cli.php).
  *
- *   php import.php [--dry-run] DIR
+ *   php import.php [--dry-run] PATH...
  *
- * DIR holds entries/*.txt and/or media/<file> with optional <file>.meta.
+ * Each PATH is either
+ *  - a directory laid out like an export: entries/*.txt and/or media/<file>
+ *    with optional <file>.meta. Every media file in it is imported, attached
+ *    to an entry or not.
+ *  - a single entry .txt file, e.g. one written by hand. Its Media: lines
+ *    name files in the same directory as the .txt file; only those are
+ *    imported.
+ *
+ * Either way, a Media: line may instead name a file already in the library
+ * by its stored name (as an export writes them), which is then reused.
  *
  * Every file is checked first. If anything is wrong, every problem is
  * listed and nothing is imported. Otherwise everything is written in one
@@ -26,20 +35,12 @@ require APP_ROOT . '/port.php';
 
 $args   = array_slice($argv, 1);
 $dryRun = in_array('--dry-run', $args, true);
-$args   = array_values(array_diff($args, ['--dry-run']));
+$paths  = array_values(array_diff($args, ['--dry-run']));
 
-if (count($args) !== 1 || str_starts_with($args[0], '-')) {
-    fwrite(STDERR, "Usage: php import.php [--dry-run] DIR\n");
+if ($paths === [] || array_filter($paths, static fn($p) => str_starts_with($p, '-')) !== []) {
+    fwrite(STDERR, "Usage: php import.php [--dry-run] PATH...\n"
+        . "  PATH is an export-style directory (entries/, media/) or an entry .txt file.\n");
     exit(2);
-}
-
-$dir        = rtrim($args[0], '/');
-$entriesDir = $dir . '/entries';
-$mediaDir   = $dir . '/media';
-
-if (!is_dir($entriesDir) && !is_dir($mediaDir)) {
-    fwrite(STDERR, "$dir has neither an entries/ nor a media/ directory. Nothing to import.\n");
-    exit(1);
 }
 
 /** Plain files in a directory, sorted, skipping hidden ones such as .DS_Store. */
@@ -54,7 +55,7 @@ function import_list(string $dir, array &$errors): array
             continue;
         }
         if (!is_file($dir . '/' . $name)) {
-            $errors[] = basename($dir) . '/' . $name . ': is not a plain file; subdirectories are not read.';
+            $errors[] = $dir . '/' . $name . ': is not a plain file; subdirectories are not read.';
             continue;
         }
         $names[] = $name;
@@ -75,76 +76,122 @@ function import_read(string $path): string
 $errors = [];
 
 // --------------------------------------------------------------------------
-// 1. Check the media
+// 1. Gather and check every file
 // --------------------------------------------------------------------------
 
-/** name => [path, info, original_name, uploaded_at, hash] */
+/** real path => [path, original_name, uploaded_at, hash], for media files to import */
 $media = [];
-$metaNames = [];
 
-foreach (import_list($mediaDir, $errors) as $name) {
-    if (str_ends_with($name, '.meta')) {
-        $metaNames[] = $name;
-        continue;
+/** list of [label, entry, refs]; refs are 'file:<real path>' or 'library:<id>' */
+$entries = [];
+
+/**
+ * Check one media file, reading the <file>.meta beside it if there is one.
+ * Returns its key, or null if it was refused (the reason is in $errors).
+ */
+function import_media_file(string $path, array &$media, array &$errors): ?string
+{
+    $real = (string) realpath($path);
+    if (isset($media[$real])) {
+        return $real;
     }
-    $path = $mediaDir . '/' . $name;
+
     try {
-        $info = media_check_file($path, 'media/' . $name);
+        media_check_file($path, $path);
     } catch (MediaRejected $e) {
         $errors[] = $e->getMessage();
-        continue;
+        return null;
     }
-    $media[$name] = [
+
+    $item = [
         'path'          => $path,
-        'original_name' => tidy_filename($name),
+        'original_name' => tidy_filename(basename($path)),
         'uploaded_at'   => null,
         'hash'          => hash_file('sha256', $path),
     ];
-}
 
-foreach ($metaNames as $metaName) {
-    $file = 'media/' . $metaName;
-    $for  = substr($metaName, 0, -strlen('.meta'));
-    if (!isset($media[$for]) && !is_file($mediaDir . '/' . $for)) {
-        $errors[] = $file . ': there is no media/' . $for . ' for it to describe.';
-        continue;
-    }
-    $parsed = port_parse_meta(import_read($mediaDir . '/' . $metaName), $file);
-    $errors = array_merge($errors, $parsed['errors']);
-    if ($parsed['meta'] !== null && isset($media[$for])) {
-        $media[$for]['original_name'] = $parsed['meta']['original_name'] ?? $media[$for]['original_name'];
-        $media[$for]['uploaded_at']   = $parsed['meta']['uploaded_at'];
-    }
-}
-
-// --------------------------------------------------------------------------
-// 2. Check the entries
-// --------------------------------------------------------------------------
-
-/** file => parsed entry */
-$entries = [];
-
-foreach (import_list($entriesDir, $errors) as $name) {
-    $file = 'entries/' . $name;
-    if (!str_ends_with($name, '.txt')) {
-        $errors[] = $file . ': only .txt files are read from entries/. Rename it or move it out.';
-        continue;
-    }
-    $parsed = port_parse_entry(import_read($entriesDir . '/' . $name), $file);
-    $errors = array_merge($errors, $parsed['errors']);
-
-    foreach ($parsed['entry']['media'] as [$mediaName, $line]) {
-        if (!isset($media[$mediaName]) && !is_file($mediaDir . '/' . $mediaName)) {
-            $errors[] = $file . ':' . $line . ': there is no media/' . $mediaName . '.';
+    if (is_file($path . '.meta')) {
+        $parsed = port_parse_meta(import_read($path . '.meta'), $path . '.meta');
+        if ($parsed['errors'] !== []) {
+            array_push($errors, ...$parsed['errors']);
+            return null;
         }
-        // A file that exists but was refused already has its own error above.
+        $item['original_name'] = $parsed['meta']['original_name'] ?? $item['original_name'];
+        $item['uploaded_at']   = $parsed['meta']['uploaded_at'];
     }
-    if ($parsed['errors'] === []) {
-        $entries[$file] = $parsed['entry'];
+
+    $media[$real] = $item;
+    return $real;
+}
+
+/** Parse an entry file and resolve its Media: lines against $mediaDir, then the library. */
+function import_entry_file(string $path, string $mediaDir, array &$media, array &$entries, array &$errors): void
+{
+    $parsed = port_parse_entry(import_read($path), $path);
+    $ok     = $parsed['errors'] === [];
+    array_push($errors, ...$parsed['errors']);
+
+    $refs = [];
+    foreach ($parsed['entry']['media'] as [$name, $line]) {
+        $at = $path . ':' . $line . ': ';
+
+        if ($name !== basename($name) || $name[0] === '.') {
+            $errors[] = $at . 'Media must be a plain file name, without any directory part.';
+            $ok = false;
+        } elseif (is_file($mediaDir . '/' . $name)) {
+            $key = import_media_file($mediaDir . '/' . $name, $media, $errors);
+            $ok  = $ok && $key !== null;
+            $refs[] = 'file:' . $key;
+        } elseif (($existing = media_find_by_filename($name)) !== null) {
+            $refs[] = 'library:' . $existing['id'];
+        } else {
+            $errors[] = $at . 'there is no ' . $mediaDir . '/' . $name . ', and no library file of that name.';
+            $ok = false;
+        }
+    }
+
+    if ($ok) {
+        $entries[] = [$path, $parsed['entry'], $refs];
+    }
+}
+
+foreach ($paths as $path) {
+    $path = rtrim($path, '/');
+
+    if (is_file($path)) {
+        if (!str_ends_with($path, '.txt')) {
+            $errors[] = $path . ': only entry .txt files, or directories, can be imported.';
+            continue;
+        }
+        import_entry_file($path, dirname($path), $media, $entries, $errors);
+        continue;
+    }
+
+    if (!is_dir($path . '/entries') && !is_dir($path . '/media')) {
+        $errors[] = $path . ': is neither an entry .txt file nor a directory with entries/ or media/ in it.';
+        continue;
+    }
+
+    // Every media file in the directory goes into the library.
+    foreach (import_list($path . '/media', $errors) as $name) {
+        if (!str_ends_with($name, '.meta')) {
+            import_media_file($path . '/media/' . $name, $media, $errors);
+        } elseif (!is_file($path . '/media/' . substr($name, 0, -strlen('.meta')))) {
+            $errors[] = $path . '/media/' . $name . ': there is no media file beside it for it to describe.';
+        }
+    }
+
+    foreach (import_list($path . '/entries', $errors) as $name) {
+        if (!str_ends_with($name, '.txt')) {
+            $errors[] = $path . '/entries/' . $name . ': only .txt files are read from entries/. Rename it or move it out.';
+            continue;
+        }
+        import_entry_file($path . '/entries/' . $name, $path . '/media', $media, $entries, $errors);
     }
 }
 
 if ($errors !== []) {
+    $errors = array_values(array_unique($errors));
     usort($errors, 'strnatcmp');    // by file, then by line number
     foreach ($errors as $error) {
         fwrite(STDERR, $error . "\n");
@@ -154,8 +201,13 @@ if ($errors !== []) {
     exit(1);
 }
 
+if ($entries === [] && $media === []) {
+    fwrite(STDOUT, "There was nothing to import.\n");
+    exit(0);
+}
+
 // --------------------------------------------------------------------------
-// 3. Work out what is new
+// 2. Work out what is new
 // --------------------------------------------------------------------------
 
 /** sha256 => media id, for everything already in the library */
@@ -170,9 +222,9 @@ if ($media !== []) {
 }
 
 $newMedia = [];
-foreach ($media as $name => $item) {
-    if (!isset($libraryByHash[$item['hash']]) && !isset($newMedia[$item['hash']])) {
-        $newMedia[$item['hash']] = $name;
+foreach ($media as $item) {
+    if (!isset($libraryByHash[$item['hash']])) {
+        $newMedia[$item['hash']] = true;
     }
 }
 
@@ -189,7 +241,7 @@ function import_is_duplicate(PDOStatement $find, array $entry): bool
 
 $seen = [];
 $newEntries = 0;
-foreach ($entries as $entry) {
+foreach ($entries as [, $entry]) {
     $key = $entry['created_at'] . "\0" . $entry['title'] . "\0" . $entry['body'];
     if (!isset($seen[$key]) && !import_is_duplicate($findDuplicate, $entry)) {
         $newEntries++;
@@ -211,7 +263,7 @@ if ($dryRun) {
 }
 
 // --------------------------------------------------------------------------
-// 4. Write it all, or nothing
+// 3. Write it all, or nothing
 // --------------------------------------------------------------------------
 
 $pdo = db();
@@ -220,30 +272,31 @@ $skipped = 0;
 
 $pdo->beginTransaction();
 try {
-    /** import name => media id */
+    /** 'file:<real path>' => media id */
     $mediaIds = [];
-    foreach ($media as $name => $item) {
+    foreach ($media as $key => $item) {
         if (!isset($libraryByHash[$item['hash']])) {
             $added = media_add_file($item['path'], $item['original_name'], false, $item['uploaded_at']);
             $storedFiles[] = UPLOAD_DIR . '/' . $added['filename'];
             $libraryByHash[$item['hash']] = $added['id'];
         }
-        $mediaIds[$name] = $libraryByHash[$item['hash']];
+        $mediaIds['file:' . $key] = $libraryByHash[$item['hash']];
     }
 
-    foreach ($entries as $entry) {
+    foreach ($entries as [, $entry, $refs]) {
         // Checked again here, inside the transaction, so it also catches
-        // duplicates within this import and anything saved since step 3.
+        // duplicates within this import and anything saved since step 2.
         if (import_is_duplicate($findDuplicate, $entry)) {
             $skipped++;
             continue;
         }
-        entry_save(
-            null,
-            $entry,
-            array_map(static fn(array $ref): int => $mediaIds[$ref[0]], $entry['media']),
-            $entry['links']
+        $ids = array_map(
+            static fn(string $ref): int => str_starts_with($ref, 'library:')
+                ? (int) substr($ref, strlen('library:'))
+                : $mediaIds[$ref],
+            $refs
         );
+        entry_save(null, $entry, $ids, $entry['links']);
     }
 
     $pdo->commit();
@@ -256,11 +309,13 @@ try {
     exit(1);
 }
 
+$added = count($entries) - $skipped;
 fwrite(STDOUT, sprintf(
     "Imported %d %s and %d media %s. Skipped %d %s and %d media %s already present.\n"
-    . "Press \"Publish the site\" to update the gopher site.\n",
-    count($entries) - $skipped, count($entries) - $skipped === 1 ? 'entry' : 'entries',
+    . "%s",
+    $added, $added === 1 ? 'entry' : 'entries',
     count($storedFiles), count($storedFiles) === 1 ? 'file' : 'files',
     $skipped, $skipped === 1 ? 'entry' : 'entries',
-    count($media) - count($storedFiles), count($media) - count($storedFiles) === 1 ? 'file' : 'files'
+    count($media) - count($storedFiles), count($media) - count($storedFiles) === 1 ? 'file' : 'files',
+    $added > 0 ? "Press \"Publish the site\" to update the gopher site.\n" : ''
 ));

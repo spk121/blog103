@@ -370,6 +370,13 @@ function media_add_file(string $source, string $originalName, bool $isUpload, ?s
     return ['id' => $id, 'filename' => $storedName];
 }
 
+function media_find_by_filename(string $filename): ?array
+{
+    $stmt = db()->prepare('SELECT * FROM media WHERE filename = ?');
+    $stmt->execute([$filename]);
+    return $stmt->fetch() ?: null;
+}
+
 /** Which entries currently use this file. */
 function media_used_by(int $mediaId): array
 {
