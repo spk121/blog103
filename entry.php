@@ -405,7 +405,7 @@ page_head($title, 'entries');
   var body = document.getElementById('body');
   var hint = document.getElementById('formathint');
   var hints = {
-    wrap: 'Lines flow to fit the reader\u2019s window. Blank lines separate paragraphs.',
+    wrap: 'Blank lines separate paragraphs; the lines within one are joined and re-wrapped. Put code between two lines of ``` to keep it exactly as typed.',
     pre:  'Every space and line break is kept exactly as typed.'
   };
 

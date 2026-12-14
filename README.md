@@ -225,8 +225,26 @@ cascades entirely.
 
 `body_format` records how the text should be rendered:
 
-- `wrap` — plain text, wrapped by the reader's browser, blank lines separate
-  paragraphs. Leading and trailing whitespace on the whole field is trimmed.
+- `wrap` — plain text that gets re-wrapped, following the same rules as
+  filling text in emacs. Leading and trailing whitespace on the whole field
+  is trimmed.
+  - Blank lines separate paragraphs. The lines within a paragraph are
+    joined and re-wrapped, so text you wrapped by hand is fine.
+  - A line starting with ```` ``` ```` opens a code block, which runs to the
+    next line starting with ```` ``` ````, or to the end. The lines between
+    are kept exactly as typed. Anything after the opening ```` ``` ````,
+    such as `sh`, is ignored, and the fence lines are not shown to readers.
+
+  ````
+  The crontab entry is
+
+  ```
+  0 * * * * /usr/bin/perl blosxom.cgi -quiet=1
+  ```
+
+  Then, using the validator...
+  ````
+
 - `pre` — plain text, every space, tab and line break preserved. Nothing is
   trimmed.
 
@@ -343,8 +361,12 @@ Every entry with a body gets a file under `entries/`, named for its id:
 
 - **Preformatted** entries are written exactly as typed.
 - **Auto-wrapped** entries are word-wrapped and laid out as numbered,
-  box-drawn pages. Words longer than the limit are left whole rather than
-  split, so a long URL stays clickable.
+  box-drawn pages, 72 columns wide. Paragraphs are filled to 66 columns
+  with the first line indented. Words longer than the limit are left whole
+  rather than split, so a long URL stays clickable. Code blocks get a blank
+  line above and below, and tabs are expanded to 8-column stops. A code
+  line wider than 66 columns is broken, ending each broken part with `\`,
+  so the box border stays aligned.
 
 The menu line for a text file shows the first `GOPHER_LINK_PREVIEW_CHARS`
 characters of the file, with whitespace flattened to fit on one line.
