@@ -118,6 +118,10 @@ db.php          connection, schema, every query
 auth.php        credentials file, login throttle, session guard
 layout.php      shared page chrome
 setup.php       CLI account creation (refuses to run over HTTP)
+import.php      CLI import of entries and media from plain files
+export.php      CLI export of entries and media to plain files
+port.php        the plain-file format that import and export share
+cli.php         shared start-up for the CLI scripts: no HTTP, right user
 paginate.php    lays out auto-wrapped entry text as numbered gopher pages
 
 gopher.php      the static gopher renderer
@@ -403,6 +407,117 @@ appears inside an entry, some servers will truncate the file there. The
 renderer does not alter your text, but it does warn you: the publish report
 names any entry containing such a line. Add a space after the period, or use
 two.
+
+## Import and export
+
+`export.php` writes every entry and media file out as ordinary files you can
+read and edit in any text editor. `import.php` reads the same format back in.
+Use them to back up the blog in a readable form, to move it to another
+install, or to bring in posts from older blogs: write a small converter
+(in any language) that produces this format, then import the result.
+
+```bash
+php export.php /path/to/new-dir
+php import.php --dry-run /path/to/dir    # check everything, write nothing
+php import.php /path/to/dir
+```
+
+Like `setup.php`, both run from the command line only, as the user that owns
+`data/` and `uploads/`, and refuse to run as anyone else. In Docker, copy the
+files in or out with `docker cp`:
+
+```bash
+docker exec -u www-data blog103 php /var/www/html/export.php /tmp/export
+docker cp blog103:/tmp/export ./blog-export
+```
+
+```bash
+docker cp ./blog-export blog103:/tmp/import
+docker exec -u www-data blog103 php /var/www/html/import.php /tmp/import
+```
+
+### The directory
+
+```
+entries/2026-08-28-0007.txt          one file per entry, drafts included
+media/20260828-1f3a....png           a media file, byte for byte
+media/20260828-1f3a....png.meta      optional notes about it
+```
+
+Export names entry files after their date and id. Import reads every `.txt`
+file in `entries/` whatever it is called, and every file in `media/`. Hidden
+files such as `.DS_Store` are ignored. Anything else is reported as an error.
+
+### Entry files
+
+Header lines, a blank line, then the text exactly as written:
+
+```
+Title: Harbour notes, late August
+Created: 2026-08-28 07:15:00 -07:00
+Format: wrap
+Visible: yes
+Media: harbour.png
+Media: halyards.wav
+Link: https://example.org/tide-tables Tide tables for the month
+
+The tide was out for most of the afternoon...
+```
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `Title` | no | One line. Leave it out for an untitled entry |
+| `Created` | yes | `2026-08-28`, `2026-08-28 07:15`, or with seconds and an offset: `2026-08-28 07:15:00 -07:00`, `2026-08-28T14:15:00Z`. With no offset the time is in `APP_TIMEZONE`; with no time it is midnight |
+| `Format` | no | `wrap` (the default) or `pre`; see [Entry text](#entry-text) |
+| `Visible` | no | `yes` or `no` (the default, so imports arrive as drafts unless they say otherwise) |
+| `Media` | no | A file name in `media/`. Up to four lines, in display order |
+| `Link` | no | An address, then optionally a space and the link text. Up to four lines |
+
+- Field names are not case-sensitive, and lines starting with `#` are
+  comments.
+- Everything after the first blank line is the text. Export ends the file
+  with one newline after the text, and import removes exactly one, so
+  preformatted text survives a round trip byte for byte.
+- Files must be UTF-8. CRLF line endings and a byte-order mark are fine.
+- The same rules as the editor apply: length limits, control characters
+  removed, wrapped text trimmed, and only web addresses accepted for links.
+
+### Media metadata files
+
+`<file>.meta` sits next to the media file it describes. Both fields are
+optional, and so is the whole file:
+
+```
+# image/png, 1.2 MB, attached to entries 7, 9
+Original-Name: harbour at dusk.png
+Uploaded: 2026-08-28 07:15:00 -07:00
+```
+
+`Original-Name` is the name shown in the library. It defaults to the media
+file's own name. `Uploaded` defaults to the time of the import. The type, kind
+and size always come from the file's bytes, exactly as for an upload, with the
+same type whitelist and size limit. Export adds the `#` comment for your
+benefit, and import ignores it.
+
+### What import does
+
+1. **Checks everything first.** Every file is parsed and validated, and every
+   `Media:` line must name a file in `media/`. If anything is wrong, it
+   lists every problem with its file and line number, then stops without
+   writing anything.
+2. **Adds, never changes.** Existing entries and media are never modified or
+   deleted. Each imported entry gets a new id. Stored media files get new
+   generated names, just as uploads do.
+3. **Skips what is already there.** A media file whose bytes match a file
+   already in the library reuses that file; its `.meta` is ignored. An entry
+   with the same `Created` time, title and text as an existing one is
+   skipped. So importing the same directory twice is harmless, but importing
+   an *edited* export adds the edited entries alongside the originals.
+4. **All or nothing.** Everything is written in one database transaction. If
+   anything fails part way, the transaction is rolled back and any media
+   files already copied are deleted.
+
+Imported entries appear on the gopher site after the next publish.
 
 ## Reading the entries yourself
 

@@ -256,6 +256,14 @@ function clean_url(string $url): ?string
     return ($host === null || $host === false || $host === '') ? null : $url;
 }
 
+/** Strip control characters, any directory part and over-long names from a file name. */
+function tidy_filename(string $name): string
+{
+    $name = preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?? '';
+    $name = trim(basename($name));
+    return $name === '' ? 'untitled' : u_substr($name, 0, 180);
+}
+
 /** Shorten a string for table display without cutting mid-entity. */
 function excerpt(?string $text, int $length = 90): string
 {
