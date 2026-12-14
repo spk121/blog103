@@ -103,6 +103,7 @@ function gopher_entry_text(array $entry): array
 
     if (($entry['body_format'] ?? 'wrap') === 'wrap') {
         $body = convert_text_to_paged_document($body);
+        $raw  = preg_replace('/^ {0,3}```.*$/m', '', $raw) ?? $raw;   // code fences are markup, not text
     }
 
     $body = rtrim($body, "\n");

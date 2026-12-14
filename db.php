@@ -172,7 +172,13 @@ function entry_links(int $entryId): array
 function entry_save(?int $id, array $data, array $media, array $links): int
 {
     $pdo = db();
-    $pdo->beginTransaction();
+
+    // Join a transaction the caller already started (the importer saves many
+    // entries as one unit); otherwise run in one of our own.
+    $own = !$pdo->inTransaction();
+    if ($own) {
+        $pdo->beginTransaction();
+    }
 
     try {
         $now = now_utc();
@@ -225,10 +231,14 @@ function entry_save(?int $id, array $data, array $media, array $links): int
             $insertLink->execute([$id, $position, $link['url'], $link['label']]);
         }
 
-        $pdo->commit();
+        if ($own) {
+            $pdo->commit();
+        }
         return $id;
     } catch (Throwable $e) {
-        $pdo->rollBack();
+        if ($own) {
+            $pdo->rollBack();
+        }
         throw $e;
     }
 }
@@ -274,14 +284,97 @@ function media_find(int $id): ?array
     return $stmt->fetch() ?: null;
 }
 
-function media_insert(string $filename, string $originalName, string $mime, string $kind, int $bytes): int
-{
+function media_insert(
+    string $filename,
+    string $originalName,
+    string $mime,
+    string $kind,
+    int $bytes,
+    ?string $uploadedAt = null
+): int {
     $stmt = db()->prepare(
         'INSERT INTO media (filename, original_name, mime, kind, bytes, uploaded_at)
          VALUES (?, ?, ?, ?, ?, ?)'
     );
-    $stmt->execute([$filename, $originalName, $mime, $kind, $bytes, now_utc()]);
+    $stmt->execute([$filename, $originalName, $mime, $kind, $bytes, $uploadedAt ?? now_utc()]);
     return (int) db()->lastInsertId();
+}
+
+/** A file refused by media_check_file() or media_add_file(). The message is fit to show. */
+final class MediaRejected extends RuntimeException
+{
+}
+
+/**
+ * Decide whether a file may go into the library, from its own bytes only.
+ * Used for browser uploads and for imports alike.
+ *
+ * @return array{mime: string, kind: string, extension: string, bytes: int}
+ * @throws MediaRejected
+ */
+function media_check_file(string $path, string $name): array
+{
+    $bytes = is_file($path) ? (int) filesize($path) : 0;
+    if ($bytes <= 0) {
+        throw new MediaRejected($name . ' is empty or missing.');
+    }
+    if ($bytes > MAX_UPLOAD_BYTES) {
+        throw new MediaRejected($name . ' is ' . fmt_bytes($bytes)
+            . ', over the ' . fmt_bytes(MAX_UPLOAD_BYTES) . ' limit.');
+    }
+
+    // Trust the file's own bytes, never a name or a browser-supplied type.
+    $mime = (string) (new finfo(FILEINFO_MIME_TYPE))->file($path);
+    if (!isset(ALLOWED_UPLOAD_TYPES[$mime])) {
+        throw new MediaRejected($name . ' is a ' . ($mime ?: 'unrecognised')
+            . ' file, which is not an accepted image, sound or video format.');
+    }
+
+    [$kind, $extension] = ALLOWED_UPLOAD_TYPES[$mime];
+
+    if ($kind === 'image' && $mime !== 'image/avif' && @getimagesize($path) === false) {
+        throw new MediaRejected($name . ' says it is an image but could not be read as one.');
+    }
+
+    return ['mime' => $mime, 'kind' => $kind, 'extension' => $extension, 'bytes' => $bytes];
+}
+
+/**
+ * Check a file, store it under a generated name in UPLOAD_DIR, and record it.
+ * $isUpload: move a PHP upload into place; otherwise copy, leaving the source.
+ *
+ * @return array{id: int, filename: string}
+ * @throws MediaRejected
+ */
+function media_add_file(string $source, string $originalName, bool $isUpload, ?string $uploadedAt = null): array
+{
+    $info = media_check_file($source, $originalName);
+
+    $storedName = gmdate('Ymd') . '-' . bin2hex(random_bytes(12)) . '.' . $info['extension'];
+    $target     = UPLOAD_DIR . '/' . $storedName;
+
+    $stored = $isUpload ? move_uploaded_file($source, $target) : @copy($source, $target);
+    if (!$stored) {
+        @unlink($target);
+        throw new MediaRejected($originalName . ' could not be saved into the uploads directory.');
+    }
+    @chmod($target, 0644);
+
+    try {
+        $id = media_insert($storedName, $originalName, $info['mime'], $info['kind'], $info['bytes'], $uploadedAt);
+    } catch (Throwable $e) {
+        @unlink($target);
+        throw new MediaRejected($originalName . ' could not be recorded in the database.', 0, $e);
+    }
+
+    return ['id' => $id, 'filename' => $storedName];
+}
+
+function media_find_by_filename(string $filename): ?array
+{
+    $stmt = db()->prepare('SELECT * FROM media WHERE filename = ?');
+    $stmt->execute([$filename]);
+    return $stmt->fetch() ?: null;
 }
 
 /** Which entries currently use this file. */

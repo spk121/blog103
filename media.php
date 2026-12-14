@@ -20,14 +20,6 @@ function upload_error_message(int $code, string $name): string
     };
 }
 
-/** Strip control characters and over-long names before storing them. */
-function tidy_filename(string $name): string
-{
-    $name = preg_replace('/[\x00-\x1F\x7F]/u', '', $name) ?? '';
-    $name = trim(basename($name));
-    return $name === '' ? 'untitled' : u_substr($name, 0, 180);
-}
-
 // --------------------------------------------------------------------------
 // Actions
 // --------------------------------------------------------------------------
@@ -77,13 +69,10 @@ if (is_post()) {
             redirect('media.php');
         }
 
-        $finfo = new finfo(FILEINFO_MIME_TYPE);
-
         foreach (array_keys($uploads['name']) as $i) {
             $originalName = tidy_filename((string) $uploads['name'][$i]);
             $errorCode    = (int) $uploads['error'][$i];
             $tmpPath      = (string) $uploads['tmp_name'][$i];
-            $size         = (int) $uploads['size'][$i];
 
             if ($errorCode === UPLOAD_ERR_NO_FILE) {
                 continue;
@@ -96,46 +85,11 @@ if (is_post()) {
                 $failed[] = $originalName . ' did not arrive as a real upload.';
                 continue;
             }
-            if ($size <= 0) {
-                $failed[] = $originalName . ' is empty.';
-                continue;
-            }
-            if ($size > MAX_UPLOAD_BYTES) {
-                $failed[] = $originalName . ' is ' . fmt_bytes($size)
-                    . ', over the ' . fmt_bytes(MAX_UPLOAD_BYTES) . ' limit.';
-                continue;
-            }
-
-            // Trust the file's own bytes, never the browser-supplied type.
-            $mime = (string) $finfo->file($tmpPath);
-            if (!isset(ALLOWED_UPLOAD_TYPES[$mime])) {
-                $failed[] = $originalName . ' is a ' . ($mime ?: 'unrecognised')
-                    . ' file, which is not an accepted image, sound or video format.';
-                continue;
-            }
-
-            [$kind, $extension] = ALLOWED_UPLOAD_TYPES[$mime];
-
-            if ($kind === 'image' && @getimagesize($tmpPath) === false && $mime !== 'image/avif') {
-                $failed[] = $originalName . ' says it is an image but could not be read as one.';
-                continue;
-            }
-
-            $storedName = gmdate('Ymd') . '-' . bin2hex(random_bytes(12)) . '.' . $extension;
-            $target     = UPLOAD_DIR . '/' . $storedName;
-
-            if (!move_uploaded_file($tmpPath, $target)) {
-                $failed[] = $originalName . ' could not be saved into the uploads directory.';
-                continue;
-            }
-            @chmod($target, 0644);
-
             try {
-                media_insert($storedName, $originalName, $mime, $kind, $size);
+                media_add_file($tmpPath, $originalName, true);
                 $saved++;
-            } catch (Throwable $e) {
-                @unlink($target);
-                $failed[] = $originalName . ' could not be recorded in the database.';
+            } catch (MediaRejected $e) {
+                $failed[] = $e->getMessage();
             }
         }
 

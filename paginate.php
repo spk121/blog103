@@ -5,15 +5,21 @@
  * Reformats a plain text file into a "virtual paged" text file, where each
  * page of wrapped text is framed with box-drawing characters.
  *
- * Input assumptions:
- *   - Each line (terminated by a line-feed) in the input file is one
- *     complete paragraph. The text is NOT already word-wrapped.
+ * Input rules (the same as filling text in emacs):
+ *   - Paragraphs are separated by blank lines. The lines of a paragraph
+ *     are joined and re-wrapped, so hand-wrapped text is fine.
+ *   - A line starting with ``` opens a code block, which runs to the
+ *     next line starting with ``` (or to the end). Code lines are kept
+ *     exactly as typed. The ``` lines themselves are not shown.
  *   - UTF-8 encoding. Each character is assumed to occupy exactly one
  *     character cell (no wide/combining/RTL handling).
  *
  * Output:
  *   - Paragraphs are word-wrapped to a max of 66 characters per line,
  *     with the first line of each paragraph indented 5 spaces.
+ *   - Code blocks get a blank line above and below. Tabs are expanded to
+ *     8-column stops, and a line wider than 66 characters is broken,
+ *     ending each broken part with a backslash.
  *   - Wrapped lines are grouped into pages of 33 lines, with basic
  *     widow/orphan control.
  *   - Each page is rendered as a 72-column x 38-row box:
@@ -56,6 +62,14 @@ if (!function_exists('mb_strlen')) {
     }
 }
 
+if (!function_exists('mb_substr')) {
+    function mb_substr(string $str, int $start, ?int $length = null, ?string $encoding = null): string
+    {
+        $chars = preg_split('//u', $str, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        return implode('', array_slice($chars, $start, $length));
+    }
+}
+
 function mb_pad_right(string $str, int $len, string $pad = ' '): string
 {
     $strLen = mb_strlen($str);
@@ -66,7 +80,116 @@ function mb_pad_right(string $str, int $len, string $pad = ' '): string
 }
 
 // ---------------------------------------------------------------------
-// Step 1: Word-wrap a paragraph into fixed-width lines
+// Step 1: Split the text into paragraphs and code blocks
+// ---------------------------------------------------------------------
+
+/**
+ * @return array<int, array{type:string, text?:string, lines?:string[]}>
+ *         paragraphs as ['type' => 'para', 'text' => one line of words],
+ *         code blocks as ['type' => 'code', 'lines' => the lines as typed]
+ */
+function split_into_blocks(string $input): array
+{
+    $blocks = [];
+    $para   = [];
+    $code   = null;   // lines of the open code block, or null outside one
+
+    $endParagraph = function () use (&$blocks, &$para): void {
+        $text = trim(preg_replace('/\s+/u', ' ', implode(' ', $para)) ?? '');
+        if ($text !== '') {
+            $blocks[] = ['type' => 'para', 'text' => $text];
+        }
+        $para = [];
+    };
+
+    foreach (preg_split('/\R/u', $input) ?: [] as $line) {
+        $isFence = preg_match('/^ {0,3}```/', $line) === 1;
+
+        if ($code !== null) {
+            if ($isFence) {
+                $blocks[] = ['type' => 'code', 'lines' => $code];
+                $code = null;
+            } else {
+                $code[] = rtrim($line);
+            }
+        } elseif ($isFence) {
+            $endParagraph();
+            $code = [];
+        } elseif (trim($line) === '') {
+            $endParagraph();
+        } else {
+            $para[] = $line;
+        }
+    }
+
+    if ($code !== null) {
+        $blocks[] = ['type' => 'code', 'lines' => $code];   // never closed: runs to the end
+    }
+    $endParagraph();
+
+    // Drop blank lines at either end of each code block.
+    foreach ($blocks as $i => $block) {
+        if ($block['type'] === 'code') {
+            $lines = $block['lines'];
+            while ($lines !== [] && $lines[0] === '') {
+                array_shift($lines);
+            }
+            while ($lines !== [] && end($lines) === '') {
+                array_pop($lines);
+            }
+            if ($lines === []) {
+                unset($blocks[$i]);
+            } else {
+                $blocks[$i]['lines'] = $lines;
+            }
+        }
+    }
+    return array_values($blocks);
+}
+
+/** Replace tabs with spaces up to the next 8-column stop. */
+function expand_tabs(string $line): string
+{
+    $out = '';
+    foreach (preg_split('//u', $line, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $char) {
+        $out .= $char === "\t" ? str_repeat(' ', 8 - mb_strlen($out) % 8) : $char;
+    }
+    return $out;
+}
+
+/**
+ * Code lines, kept as typed but never wider than the page: an over-long
+ * line is broken, and every part but the last ends with a backslash.
+ *
+ * @return array<int, array{text:string, firstOfPara:bool, lastOfPara:bool, blank:bool}>
+ */
+function code_lines(array $lines): array
+{
+    $parts = [];
+    foreach ($lines as $line) {
+        $line = expand_tabs($line);
+        while (mb_strlen($line) > LINE_WIDTH) {
+            $parts[] = mb_substr($line, 0, LINE_WIDTH - 1) . '\\';
+            $line    = mb_substr($line, LINE_WIDTH - 1);
+        }
+        $parts[] = $line;
+    }
+
+    $records = [];
+    $count   = count($parts);
+    foreach ($parts as $i => $text) {
+        $records[] = [
+            'text'        => $text,
+            'firstOfPara' => ($i === 0),
+            'lastOfPara'  => ($i === $count - 1),
+            'blank'       => $text === '',
+        ];
+    }
+    return $records;
+}
+
+// ---------------------------------------------------------------------
+// Step 2: Word-wrap a paragraph into fixed-width lines
 // ---------------------------------------------------------------------
 
 /**
@@ -131,17 +254,28 @@ function wrap_paragraph(string $paragraph): array
 }
 
 /**
- * Word-wraps every paragraph and concatenates the resulting lines.
+ * Lays out every block and concatenates the resulting lines. Paragraphs
+ * follow one another directly (the indent marks a new one); a code block
+ * has a blank line above and below it.
  *
- * @param string[] $paragraphs
+ * @param array $blocks Output of split_into_blocks()
  * @return array<int, array{text:string, firstOfPara:bool, lastOfPara:bool, blank:bool}>
  */
-function wrap_all_paragraphs(array $paragraphs): array
+function lay_out_blocks(array $blocks): array
 {
     $lines = [];
-    foreach ($paragraphs as $paragraph) {
-        foreach (wrap_paragraph($paragraph) as $line) {
-            $lines[] = $line;
+    $last  = count($blocks) - 1;
+    foreach ($blocks as $i => $block) {
+        if ($block['type'] === 'para') {
+            array_push($lines, ...wrap_paragraph($block['text']));
+            continue;
+        }
+        if ($i > 0 && !end($lines)['blank']) {
+            $lines[] = blank_line();
+        }
+        array_push($lines, ...code_lines($block['lines']));
+        if ($i < $last) {
+            $lines[] = blank_line();
         }
     }
     return $lines;
@@ -178,7 +312,7 @@ function blank_line(): array
  * survivor of an earlier orphan/widow adjustment) may still show an
  * imperfect break, consistent with this being an approximate algorithm.
  *
- * @param array $lines Output of wrap_all_paragraphs()
+ * @param array $lines Output of lay_out_blocks()
  * @return array<int, array> Array of pages, each an array of exactly
  *                            LINES_PER_PAGE line-records.
  */
@@ -190,6 +324,11 @@ function paginate(array $lines): array
     $n       = count($lines);
 
     while ($i < $n) {
+        // A blank spacer line is pointless at the top of a page.
+        if ($current === [] && $lines[$i]['blank'] && $pages !== []) {
+            $i++;
+            continue;
+        }
         $current[] = $lines[$i];
         $i++;
 
@@ -287,15 +426,7 @@ function convert_to_paged_document(string $inputFile, string $outputFile): void
 
 function convert_text_to_paged_document(string $input): string
 {
-    $paragraphs = [];
-    foreach (preg_split('/\R/u', $input) ?: [] as $line) {
-        $line = trim($line);
-        if ($line !== '') {
-            $paragraphs[] = $line;
-        }
-    }
-
-    $lines      = wrap_all_paragraphs($paragraphs);
+    $lines      = lay_out_blocks(split_into_blocks($input));
     $pages      = paginate($lines);
 
     $output = '';

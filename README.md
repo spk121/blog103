@@ -118,6 +118,11 @@ db.php          connection, schema, every query
 auth.php        credentials file, login throttle, session guard
 layout.php      shared page chrome
 setup.php       CLI account creation (refuses to run over HTTP)
+import.php      CLI import of entries and media from plain files
+export.php      CLI export of entries and media to plain files
+port.php        the plain-file format that import and export share
+cli.php         shared start-up for the CLI scripts: no HTTP, right user
+tools/          converters from old blog formats (deny all over HTTP)
 paginate.php    lays out auto-wrapped entry text as numbered gopher pages
 
 gopher.php      the static gopher renderer
@@ -221,8 +226,26 @@ cascades entirely.
 
 `body_format` records how the text should be rendered:
 
-- `wrap` — plain text, wrapped by the reader's browser, blank lines separate
-  paragraphs. Leading and trailing whitespace on the whole field is trimmed.
+- `wrap` — plain text that gets re-wrapped, following the same rules as
+  filling text in emacs. Leading and trailing whitespace on the whole field
+  is trimmed.
+  - Blank lines separate paragraphs. The lines within a paragraph are
+    joined and re-wrapped, so text you wrapped by hand is fine.
+  - A line starting with ```` ``` ```` opens a code block, which runs to the
+    next line starting with ```` ``` ````, or to the end. The lines between
+    are kept exactly as typed. Anything after the opening ```` ``` ````,
+    such as `sh`, is ignored, and the fence lines are not shown to readers.
+
+  ````
+  The crontab entry is
+
+  ```
+  0 * * * * /usr/bin/perl blosxom.cgi -quiet=1
+  ```
+
+  Then, using the validator...
+  ````
+
 - `pre` — plain text, every space, tab and line break preserved. Nothing is
   trimmed.
 
@@ -280,6 +303,7 @@ or add the rule to your nginx server block:
 
 ```nginx
 location ^~ /data/ { deny all; return 404; }
+location ^~ /tools/ { deny all; return 404; }
 
 location ^~ /uploads/ {
     add_header X-Content-Type-Options nosniff always;
@@ -339,8 +363,12 @@ Every entry with a body gets a file under `entries/`, named for its id:
 
 - **Preformatted** entries are written exactly as typed.
 - **Auto-wrapped** entries are word-wrapped and laid out as numbered,
-  box-drawn pages. Words longer than the limit are left whole rather than
-  split, so a long URL stays clickable.
+  box-drawn pages, 72 columns wide. Paragraphs are filled to 66 columns
+  with the first line indented. Words longer than the limit are left whole
+  rather than split, so a long URL stays clickable. Code blocks get a blank
+  line above and below, and tabs are expanded to 8-column stops. A code
+  line wider than 66 columns is broken, ending each broken part with `\`,
+  so the box border stays aligned.
 
 The menu line for a text file shows the first `GOPHER_LINK_PREVIEW_CHARS`
 characters of the file, with whitespace flattened to fit on one line.
@@ -403,6 +431,206 @@ appears inside an entry, some servers will truncate the file there. The
 renderer does not alter your text, but it does warn you: the publish report
 names any entry containing such a line. Add a space after the period, or use
 two.
+
+## Import and export
+
+`export.php` writes every entry and media file out as ordinary files you can
+read and edit in any text editor. `import.php` reads the same format back in.
+
+```bash
+php export.php DIR                       # DIR must be new or empty
+php import.php --dry-run PATH...         # check everything, write nothing
+php import.php PATH...
+```
+
+Each `PATH` given to `import.php` is either an export-style directory or a
+single entry `.txt` file, and you can give several at once.
+
+Like `setup.php`, both run from the command line only, as the user that owns
+`data/` and `uploads/`, and refuse to run as anyone else. On a server that is
+usually `sudo -u www-data php …`. In Docker, run them with
+`docker exec -u www-data` and move files in or out with `docker cp`.
+
+They cover three jobs.
+
+### Bringing in old blogs
+
+Write or reuse a converter that turns the old blog into export-style
+directories (see [Converters](#converters)). Check each one, then import
+them, in one go or one at a time:
+
+```bash
+php tools/blosxom2port.php ~/old/blosxom /tmp/from-blosxom
+php import.php --dry-run /tmp/from-blosxom /tmp/from-wordpress
+php import.php /tmp/from-blosxom /tmp/from-wordpress
+```
+
+`--dry-run` lists every problem with its file and line number. Fix the
+converter or the files by hand, and run it again until it is clean. Importing
+the same directory twice does no harm, because entries and media already
+present are skipped. Afterwards, press **Publish the site**.
+
+### A hand-written entry
+
+Write the entry in any editor, following [Entry files](#entry-files). Put
+any media it uses in the same directory, then import that one file:
+
+```
+~/drafts/rain.txt
+~/drafts/rain.wav          named on a "Media: rain.wav" line
+~/drafts/rain.wav.meta     optional
+```
+
+```bash
+php import.php ~/drafts/rain.txt
+```
+
+Only the media the entry names are imported, not everything else in the
+directory. A `Media:` line can also name a file that is already in the
+library, using the stored name shown in an export, such as
+`Media: 20260828-1f3a….png`. Without `Visible: yes`, the entry arrives as a
+draft, ready to check in the browser and publish.
+
+### Weekly backups
+
+Export to a new, dated directory each time. The export is written into a
+temporary `DIR.partial-…` directory and renamed to `DIR` only once it is
+complete. So a backup directory that exists is always a whole one: a crash or
+a full disk never leaves a half-written backup that looks fine. The exit
+status is non-zero if anything went wrong, and cron mails the output.
+
+```cron
+# Sundays at 03:17, as the web server user (crontab -u www-data -e)
+17 3 * * 0  php /var/www/html/export.php /backups/blog-$(date +\%F)
+```
+
+With Docker, run it from the host's crontab and copy the result out:
+
+```cron
+17 3 * * 0  docker exec -u www-data blog103 php /var/www/html/export.php /tmp/blog-$(date +\%F) && docker cp blog103:/tmp/blog-$(date +\%F) /backups/ && docker exec blog103 rm -rf /tmp/blog-$(date +\%F)
+```
+
+Notes:
+
+- Every export is a full copy, media included. Prune old ones yourself,
+  for example `find /backups -maxdepth 1 -name 'blog-*' -mtime +90 -exec rm -rf {} +`.
+- A `blog-….partial-…` directory left behind means an export was killed part
+  way through. Delete it.
+- A library file missing from `uploads/` produces a warning and a non-zero
+  exit, but the rest of the backup is still kept.
+- To test a backup, import it into a scratch install, or run
+  `php import.php --dry-run` on it against the live blog. That parses every
+  file and should report everything as "already present".
+- A restore imports the backup into a fresh install. The content comes back
+  exactly, but entries get new ids, so gopher selectors such as
+  `/entries/0007.txt` may change. Backups do not include the login
+  credentials (run `setup.php` again) or the settings in `config.php`.
+
+### The directory
+
+```
+entries/2026-08-28-0007.txt          one file per entry, drafts included
+media/20260828-1f3a....png           a media file, byte for byte
+media/20260828-1f3a....png.meta      optional notes about it
+```
+
+Export names entry files after their date and id. When importing a
+directory, every `.txt` file in `entries/` is read, whatever it is called,
+and every file in `media/` goes into the library, whether an entry uses it
+or not. Hidden files such as `.DS_Store` are ignored. Anything else is
+reported as an error.
+
+### Entry files
+
+Header lines, a blank line, then the text exactly as written:
+
+```
+Title: Harbour notes, late August
+Created: 2026-08-28 07:15:00 -07:00
+Format: wrap
+Visible: yes
+Media: harbour.png
+Media: halyards.wav
+Link: https://example.org/tide-tables Tide tables for the month
+
+The tide was out for most of the afternoon...
+```
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `Title` | no | One line. Leave it out for an untitled entry |
+| `Created` | yes | `2026-08-28`, `2026-08-28 07:15`, or with seconds and an offset: `2026-08-28 07:15:00 -07:00`, `2026-08-28T14:15:00Z`. With no offset the time is in `APP_TIMEZONE`; with no time it is midnight |
+| `Format` | no | `wrap` (the default) or `pre`; see [Entry text](#entry-text) |
+| `Visible` | no | `yes` or `no` (the default, so imports arrive as drafts unless they say otherwise) |
+| `Media` | no | A file name: in `media/` for a directory import, beside the `.txt` file for a single-file import, or else the stored name of a file already in the library. No directory parts. Up to four lines, in display order |
+| `Link` | no | An address, then optionally a space and the link text. Up to four lines |
+
+- Field names are not case-sensitive, and lines starting with `#` are
+  comments.
+- Everything after the first blank line is the text. Export ends the file
+  with one newline after the text, and import removes exactly one, so
+  preformatted text survives a round trip byte for byte.
+- Files must be UTF-8. CRLF line endings and a byte-order mark are fine.
+- The same rules as the editor apply: length limits, control characters
+  removed, wrapped text trimmed, and only web addresses accepted for links.
+
+### Media metadata files
+
+`<file>.meta` sits next to the media file it describes. Both fields are
+optional, and so is the whole file:
+
+```
+# image/png, 1.2 MB, attached to entries 7, 9
+Original-Name: harbour at dusk.png
+Uploaded: 2026-08-28 07:15:00 -07:00
+```
+
+`Original-Name` is the name shown in the library. It defaults to the media
+file's own name. `Uploaded` defaults to the time of the import. The type, kind
+and size always come from the file's bytes, exactly as for an upload, with the
+same type whitelist and size limit. Export adds the `#` comment for your
+benefit, and import ignores it.
+
+### What import does
+
+1. **Checks everything first.** Every file is parsed and validated, and every
+   `Media:` line must name a file that exists. If anything is wrong, it
+   lists every problem with its file and line number, then stops without
+   writing anything.
+2. **Adds, never changes.** Existing entries and media are never modified or
+   deleted. Each imported entry gets a new id. Stored media files get new
+   generated names, just as uploads do.
+3. **Skips what is already there.** A media file whose bytes match a file
+   already in the library reuses that file; its `.meta` is ignored. An entry
+   with the same `Created` time, title and text as an existing one is
+   skipped. So importing the same directory twice is harmless, but importing
+   an *edited* export adds the edited entries alongside the originals.
+4. **All or nothing.** Everything is written in one database transaction. If
+   anything fails part way, the transaction is rolled back and any media
+   files already copied are deleted.
+
+Imported entries appear on the gopher site after the next publish.
+
+### Converters
+
+Converters live in `tools/`. They only read the old blog and write an
+export-style directory. They never touch the blog itself, so they can run as
+any user, on any machine with PHP; only `import.php` changes the blog.
+`tools/.htaccess` keeps the directory off the web, and each script also
+refuses to run over HTTP.
+
+- **`tools/blosxom2port.php SRC_DIR OUT_DIR`** converts a
+  [blosxom](https://blosxom.sourceforge.net/) data directory. Line 1 of each
+  post is the title and the rest is HTML. Paragraphs become filled text,
+  `<pre>` becomes a ```` ``` ```` code block, links become `Link:` lines,
+  and `<video>`/`<audio>` become attachments when the file is in `SRC_DIR`.
+  Blosxom dated posts by file modification time, which copies lose, so the
+  `YYYY_MM_DD_` file name prefix is used, at 12:00 local time. The comment
+  at the top of the script lists every rule.
+
+To write a converter for another old blog, copy this one. The job is always
+the same: one `entries/*.txt` file per post, with the media files beside
+them in `media/`.
 
 ## Reading the entries yourself
 
