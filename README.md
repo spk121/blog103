@@ -124,6 +124,8 @@ port.php        the plain-file format that import and export share
 cli.php         shared start-up for the CLI scripts: no HTTP, right user
 tools/          converters from old blog formats (deny all over HTTP)
 paginate.php    lays out auto-wrapped entry text as numbered gopher pages
+guestbook.php   the guest book: checks, swear filter, storage, gopher menu
+guestbook-cgi.php  what the gopher server runs for each guest book request
 
 gopher.php      the static gopher renderer
 login.php       sign in
@@ -131,10 +133,12 @@ logout.php      sign out
 index.php       entry list: create, edit, show/hide, delete
 entry.php       the editor
 media.php       upload, view, delete media
+signatures.php  read and delete guest book entries
 publish.php     the publish button and its report
 
 admin.css
 data/           blog.sqlite, author.auth, login-throttle.json  (deny all)
+data/guestbook/ guestbook.sqlite, errors.log  (shared with the gopher server)
 uploads/        media files                                    (no scripts)
 gopher/         the rendered gopher site: releases/<token>/ and a current symlink
 ```
@@ -179,6 +183,20 @@ Gopher output, same file:
 | `GOPHER_DISPLAY_WIDTH` | 70 | Menu display strings truncated to this |
 | `GOPHER_DATE_FORMAT` | `Y-m-d H:i` | Date shown against each entry |
 | `GOPHER_TEXT_CRLF` | `true` | Line endings in generated text files |
+
+Guest book, same file:
+
+| Constant | Default | Notes |
+| --- | --- | --- |
+| `GUESTBOOK_ENABLED` | `true` | `false` drops the links and script at the next publish |
+| `GUESTBOOK_DIR` | `data/guestbook` | Holds `guestbook.sqlite`; must be writable by both users (see below) |
+| `GUESTBOOK_PHP_BINARY` | `''` | PHP for the script's `#!` line. Empty means the first of `/usr/local/bin/php`, `/usr/bin/php` |
+| `GUESTBOOK_SHOW` | 100 | Most recent entries shown |
+| `GUESTBOOK_MAX_CHARS` | 255 | Longest entry, name and bar included |
+| `GUESTBOOK_MAX_NAME_CHARS` | 40 | Longest name before the bar |
+| `GUESTBOOK_MIN_GAP_SECONDS` | 60 | Between entries from one address |
+| `GUESTBOOK_MAX_PER_ADDRESS` | 10 | Per address per day |
+| `GUESTBOOK_MAX_PER_DAY` | 200 | From everyone together, per day |
 
 ## Data model
 
@@ -431,6 +449,87 @@ appears inside an entry, some servers will truncate the file there. The
 renderer does not alter your text, but it does warn you: the publish report
 names any entry containing such a line. Add a space after the period, or use
 two.
+
+## The guest book
+
+Page one of the gopher site gets two extra lines: **Read the guest book** and
+**Sign the guest book**. Both point at `/cgi-bin/guestbook`, a small script
+the publish button writes into the release. Gophernicus runs it for each
+request.
+
+Signing is a gopher search (item type 7). Whatever the visitor types becomes
+the entry:
+
+```
+Hello from 1993!
+Alice|Hello from 1993!
+```
+
+Text before the first `|` is the name; the rest is the message. With no bar,
+or nothing before it, the entry is anonymous. An entry is refused, with the
+reason shown at the top of the menu that comes back, if it
+
+* is not valid UTF-8, or contains tabs, control or text-direction characters
+* is longer than 255 characters (the name is limited to 40)
+* has no message
+* contains a web, gopher or mail address: `http://`, `gopher://`, `URL:`,
+  `www.`, `name@host`, or a bare domain such as `cheap-pills.com`. Ordinary
+  text like "e.g." or "version 3.1" gets through
+* repeats one of the last 100 entries
+* comes from an address that signed in the last minute, or already 10 times
+  today, or arrives after 200 entries today from everyone together
+
+Accepted entries are stored as typed. **Swear words are masked when the page
+is drawn**, keeping the first letter (`f***`). The filter catches common
+disguises (`sh1t`, `$hit`, `f*ck`, `fuuuck`), and matches whole words, so
+Scunthorpe, assessment and cockpit are left alone. Spaced-out (`f u c k`) and
+punctuated (`fu!ck`) spellings get through. The list is
+`GUESTBOOK_BLOCKED_WORDS` near the top of `guestbook.php`: `word` matches the
+whole word, `word*` anything starting with it, `*word*` anything containing
+it. Because filtering happens on display, edits to the list apply to old
+entries too.
+
+**Moderation** is the *Guest book* page in the admin. It lists the latest 300
+entries, with a delete button on each, and a button to delete everything from
+one sender. Visitors' addresses are never stored, only a short hash of
+them, which is enough to group entries by sender and enforce the limits.
+
+### Why a separate database
+
+The gopher server runs as its own user (`_gophernicus` on Debian), facing
+the internet. Letting it write `blog.sqlite` would mean giving it write access
+to `data/`, which also holds the login credentials. So the guest book lives
+in `data/guestbook/guestbook.sqlite`, and that directory is the only thing
+both users can write. The script loads only the settings and the guest book
+code; it never opens the blog database or the credentials.
+
+### Setting it up
+
+Docker does all of this for you. On your own server, with Apache as
+`www-data`:
+
+```bash
+groupadd --system guestbook
+usermod -aG guestbook www-data
+usermod -aG guestbook _gophernicus
+mkdir -p data/guestbook
+chown www-data:guestbook data/guestbook
+chmod 2770 data/guestbook
+```
+
+The setgid bit keeps new files in the `guestbook` group, and the app creates
+the database group-writable. Then restart Apache and the gopher server so
+they pick up the new group. Under xinetd, add `groups = yes` to the gopher
+service, or gophernicus runs without its supplementary groups. Don't run
+gophernicus with `-nx`, which turns off scripts. If you serve the site under
+a `GOPHER_SELECTOR_BASE`, nothing else changes: gophernicus runs any
+executable under a `cgi-bin/` directory.
+
+If something goes wrong, visitors see a "not working right now" notice, and
+the details go to `data/guestbook/errors.log` (or syslog, if that file can't
+be written). Until the directory exists, the menu says the guest book is
+not set up yet. Republish after moving PHP or the blog: the script's path to
+both is written in at publish time.
 
 ## Import and export
 

@@ -13,6 +13,7 @@ RUN apt-get update \
         '    protocol = tcp' \
         '    wait = no' \
         '    user = _gophernicus' \
+        '    groups = yes' \
         '    bind = 0.0.0.0' \
         '    port = 70' \
         '    server = /usr/sbin/gophernicus' \
@@ -22,7 +23,10 @@ RUN apt-get update \
         > /etc/xinetd.d/gopher \
     && docker-php-ext-install pdo_sqlite \
     && apt-get purge -y --auto-remove libsqlite3-dev \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system guestbook \
+    && usermod -aG guestbook www-data \
+    && usermod -aG guestbook _gophernicus
 
 # Match config.php's MAX_UPLOAD_BYTES (32 MB); post_max_size is a little
 # larger to leave room for the rest of the multipart form.
@@ -69,6 +73,12 @@ if [ ! -e /var/www/html/gopher/current ]; then
 fi
 chown -R www-data:www-data /var/www/html/data /var/www/html/uploads /var/www/html/gopher
 chmod 755 /var/www/html/data /var/www/html/uploads /var/www/html/gopher
+# The guest book is written by both the web app (www-data) and the gopher
+# server (_gophernicus), through the shared guestbook group.
+mkdir -p /var/www/html/data/guestbook
+chown -R www-data:guestbook /var/www/html/data/guestbook
+chmod 2770 /var/www/html/data/guestbook
+find /var/www/html/data/guestbook -type f -exec chmod 660 {} +
 
 apache2ctl -D FOREGROUND &
 apache_pid=$!

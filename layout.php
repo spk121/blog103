@@ -17,6 +17,11 @@ function page_head(string $title, string $currentNav = '', bool $showNav = true)
         'media'   => ['media.php', 'Media'],
         'publish' => ['publish.php', 'Publish'],
     ];
+    if (GUESTBOOK_ENABLED) {
+        $nav = array_slice($nav, 0, 2, true)
+            + ['guestbook' => ['signatures.php', 'Guest book']]
+            + array_slice($nav, 2, null, true);
+    }
     $author = auth_user();
     ?>
 <!doctype html>

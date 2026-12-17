@@ -12,6 +12,12 @@ if [ ! -e /var/www/html/gopher/current ]; then
 fi
 chown -R www-data:www-data /var/www/html/data /var/www/html/uploads /var/www/html/gopher
 chmod 755 /var/www/html/data /var/www/html/uploads /var/www/html/gopher
+# The guest book is written by both the web app (www-data) and the gopher
+# server (_gophernicus), through the shared guestbook group.
+mkdir -p /var/www/html/data/guestbook
+chown -R www-data:guestbook /var/www/html/data/guestbook
+chmod 2770 /var/www/html/data/guestbook
+find /var/www/html/data/guestbook -type f -exec chmod 660 {} +
 
 apache2ctl -D FOREGROUND &
 apache_pid=$!

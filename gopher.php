@@ -11,6 +11,7 @@ declare(strict_types=1);
  *   <GOPHER_DIR>/current/p2/gophermap       page 2        selector /p2
  *   <GOPHER_DIR>/current/entries/0007.txt   entry bodies  selector /entries/0007.txt
  *   <GOPHER_DIR>/current/media/<file>       attachments   selector /media/<file>
+ *   <GOPHER_DIR>/current/cgi-bin/guestbook  guest book    selector /cgi-bin/guestbook
  *
  * A menu line is  <type><display>TAB<selector>TAB<host>TAB<port>CRLF  and the
  * menu ends with a line holding a single period. Display strings and selectors
@@ -219,6 +220,24 @@ function gopher_build(string $root): array
     $pages = max(1, (int) ceil(count($entries) / GOPHER_ENTRIES_PER_PAGE));
     $copied = [];
 
+    // The guest book is a script the gopher server runs from cgi-bin/.
+    $guestbook = false;
+    if (GUESTBOOK_ENABLED) {
+        require_once __DIR__ . '/guestbook.php';
+        $php = guestbook_php_binary();
+        if ($php === null) {
+            $report['warnings'][] = 'The guest book was left out: no PHP command-line binary was found. '
+                . 'Set GUESTBOOK_PHP_BINARY in config.php.';
+        } else {
+            $script = $root . '/cgi-bin/guestbook';
+            $report['bytes'] += gopher_put($script, guestbook_cgi_stub($php));
+            if (!@chmod($script, 0755)) {
+                throw new RuntimeException('Cannot make ' . $script . ' executable');
+            }
+            $guestbook = true;
+        }
+    }
+
     foreach (array_chunk($entries, GOPHER_ENTRIES_PER_PAGE) ?: [[]] as $index => $chunk) {
         $page = $index + 1;
         $menu = gopher_info(GOPHER_TITLE);
@@ -227,6 +246,12 @@ function gopher_build(string $root): array
             $menu .= gopher_info('Page ' . $page . ' of ' . $pages);
         }
         $menu .= gopher_info();
+
+        if ($guestbook && $page === 1) {
+            $menu .= gopher_line('1', 'Read the guest book', guestbook_selector());
+            $menu .= gopher_line('7', 'Sign the guest book', guestbook_selector());
+            $menu .= gopher_info();
+        }
 
         foreach ($chunk as $entry) {
             $id    = (int) $entry['id'];
