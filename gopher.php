@@ -249,7 +249,7 @@ function gopher_build(string $root): array
 
         if ($guestbook && $page === 1) {
             $menu .= gopher_line('1', 'Read the guest book', guestbook_selector());
-            $menu .= gopher_line('7', 'Sign the guest book', guestbook_selector());
+            $menu .= gopher_line('7', 'Sign the guest book (name|brief comment)', guestbook_selector());
             $menu .= gopher_info();
         }
 
