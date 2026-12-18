@@ -1,6 +1,0 @@
-# Written by blog admin. Delete this line to keep your own edits.
-Require all denied
-<IfModule !mod_authz_core.c>
-  Order allow,deny
-  Deny from all
-</IfModule>
