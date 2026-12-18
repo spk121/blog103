@@ -13,6 +13,7 @@ RUN apt-get update \
         '    protocol = tcp' \
         '    wait = no' \
         '    user = _gophernicus' \
+        '    groups = yes' \
         '    bind = 0.0.0.0' \
         '    port = 70' \
         '    server = /usr/sbin/gophernicus' \
@@ -22,7 +23,10 @@ RUN apt-get update \
         > /etc/xinetd.d/gopher \
     && docker-php-ext-install pdo_sqlite \
     && apt-get purge -y --auto-remove libsqlite3-dev \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system guestbook \
+    && usermod -aG guestbook www-data \
+    && usermod -aG guestbook _gophernicus
 
 # Match config.php's MAX_UPLOAD_BYTES (32 MB); post_max_size is a little
 # larger to leave room for the rest of the multipart form.
@@ -69,6 +73,24 @@ if [ ! -e /var/www/html/gopher/current ]; then
 fi
 chown -R www-data:www-data /var/www/html/data /var/www/html/uploads /var/www/html/gopher
 chmod 755 /var/www/html/data /var/www/html/uploads /var/www/html/gopher
+# The guest book is written by both the web app (www-data) and the gopher
+# server (_gophernicus), through the shared guestbook group.
+mkdir -p /var/lib/blog103-guestbook
+chown -R www-data:guestbook /var/lib/blog103-guestbook
+chmod 2770 /var/lib/blog103-guestbook
+find /var/lib/blog103-guestbook -type f -exec chmod 660 {} +
+
+mkdir -p /var/lib/blog103-guestbook-secret
+chown root:guestbook /var/lib/blog103-guestbook-secret
+chmod 750 /var/lib/blog103-guestbook-secret
+if [ ! -e /var/lib/blog103-guestbook-secret/key ]; then
+    key_tmp=$(mktemp /var/lib/blog103-guestbook-secret/.key.XXXXXXXX)
+    php -r 'echo bin2hex(random_bytes(32));' > "$key_tmp"
+    chown root:guestbook "$key_tmp"
+    chmod 640 "$key_tmp"
+    ln "$key_tmp" /var/lib/blog103-guestbook-secret/key 2>/dev/null || true
+    rm -f "$key_tmp"
+fi
 
 apache2ctl -D FOREGROUND &
 apache_pid=$!

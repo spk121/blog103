@@ -121,6 +121,41 @@ const GOPHER_TEXT_CRLF = true;
 const GOPHER_MEDIA_TYPES = ['image' => 'I', 'audio' => 's', 'video' => ';'];
 
 // --------------------------------------------------------------------------
+// Gopher guest book
+// --------------------------------------------------------------------------
+
+/**
+ * Visitors sign the guest book with a gopher search (type 7) request, which
+ * the gopher server hands to a script it runs from cgi-bin/. README.md,
+ * "The guest book", explains the server setup it needs.
+ */
+const GUESTBOOK_ENABLED = true;
+
+/**
+ * Its own SQLite database, apart from the blog's. The gopher server's user
+ * must be able to write here, and it should not be able to write to the
+ * blog's database or credentials. Keep this outside every HTTP document root
+ * and do not expose it through an alias.
+ */
+define('GUESTBOOK_DIR', '/var/lib/blog103-guestbook');
+define('GUESTBOOK_DB', GUESTBOOK_DIR . '/guestbook.sqlite');
+define('GUESTBOOK_KEY_FILE', '/var/lib/blog103-guestbook-secret/key');
+
+/**
+ * The PHP command-line binary the gopher server runs the script with. Gopher
+ * servers give scripts a bare PATH, so this is an absolute path. '' means
+ * use the first of /usr/local/bin/php and /usr/bin/php that exists.
+ */
+const GUESTBOOK_PHP_BINARY = '';
+
+const GUESTBOOK_SHOW            = 100;  // most recent entries shown
+const GUESTBOOK_MAX_CHARS       = 255;  // the whole request, "name|message" included
+const GUESTBOOK_MAX_NAME_CHARS  = 40;
+const GUESTBOOK_MIN_GAP_SECONDS = 60;   // between two entries from one address
+const GUESTBOOK_MAX_PER_ADDRESS = 10;   // entries per address per day
+const GUESTBOOK_MAX_PER_DAY     = 200;  // entries per day from everyone
+
+// --------------------------------------------------------------------------
 // Bootstrap
 // --------------------------------------------------------------------------
 
@@ -231,6 +266,16 @@ function ensure_dir(string $dir, string $guard = ''): void
             @unlink($temp);
         }
     }
+}
+
+/*
+ * Everything below is for the admin pages and the command-line tools. The
+ * guest book's gopher script defines CONFIG_ONLY to take just the settings
+ * above: it runs as the gopher server's user, which may not create
+ * directories or sessions here.
+ */
+if (defined('CONFIG_ONLY')) {
+    return;
 }
 
 ensure_dir(DATA_DIR, 'deny');
