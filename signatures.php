@@ -40,15 +40,14 @@ if (is_post()) {
 }
 
 $entries = [];
+$perSender = [];
 $problem = '';
 try {
     $entries = guestbook_recent(SIGNATURES_SHOWN);
+    $perSender = guestbook_sender_counts();
 } catch (GuestbookUnavailable $e) {
     $problem = $e->getMessage();
 }
-
-/** How many of the shown entries each sender wrote. */
-$perSender = array_count_values(array_column($entries, 'sender'));
 
 page_head('Guest book', 'guestbook');
 page_title('Guest book');

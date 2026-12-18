@@ -58,14 +58,16 @@ docker build -t blog103 .
 docker volume create blog103-data
 docker volume create blog103-uploads
 docker volume create blog103-gopher
+docker volume create blog103-guestbook
 docker run -d --name blog103 -p 80:80 -p 70:70 \
     -v blog103-data:/var/www/html/data \
     -v blog103-uploads:/var/www/html/uploads \
     -v blog103-gopher:/var/www/html/gopher \
+    -v blog103-guestbook:/var/lib/blog103-guestbook \
     blog103
 ```
 
-Named volumes keep the credentials file, SQLite database, uploaded media and
+Named volumes keep the credentials file, SQLite databases, uploaded media and
 rendered gopher site outside the container's writable layer, so stopping or
 removing the container (`docker rm`) never deletes them. Skipping the `-v`
 flags — or using `--rm` without volumes — means all of that state is lost the
@@ -76,8 +78,8 @@ stop, rebuild, remove, and recreate the container without losing it, provided
 the replacement `docker run` command mounts the same named volumes shown
 above. Do not remove `blog103-data` with `docker volume rm`, or prune unused
 named volumes with `docker volume prune --all`, unless you intend to delete the
-database. Keep the other two volumes as well to preserve the login credentials,
-uploads, and rendered gopher site.
+database. Keep the other volumes as well to preserve uploads, the rendered
+gopher site, and the guest book.
 
 Back up the live SQLite database with SQLite's backup command, which includes
 uncheckpointed WAL changes. Store the resulting file somewhere protected:
@@ -479,6 +481,9 @@ reason shown at the top of the menu that comes back, if it
 * comes from an address that signed in the last minute, or already 10 times
   today, or arrives after 200 entries today from everyone together
 
+Deleting entries does not reset these rate limits; signing events are kept
+separately until their rate-limit windows expire.
+
 Accepted entries are stored as typed. **Swear words are masked when the page
 is drawn**, keeping the first letter (`f***`). The filter catches common
 disguises (`sh1t`, `$hit`, `f*ck`, `fuuuck`), and matches whole words, so
@@ -499,9 +504,12 @@ them, which is enough to group entries by sender and enforce the limits.
 The gopher server runs as its own user (`_gophernicus` on Debian), facing
 the internet. Letting it write `blog.sqlite` would mean giving it write access
 to `data/`, which also holds the login credentials. So the guest book lives
-in `data/guestbook/guestbook.sqlite`, and that directory is the only thing
+in `/var/lib/blog103-guestbook/guestbook.sqlite`, and that directory is the only thing
 both users can write. The script loads only the settings and the guest book
 code; it never opens the blog database or the credentials.
+Keep `GUESTBOOK_DIR` outside every HTTP document root and do not expose it
+through an alias. A `.htaccess` in a directory writable by the gopher server
+cannot protect it from a compromised gopher process.
 
 ### Setting it up
 
@@ -512,9 +520,9 @@ Docker does all of this for you. On your own server, with Apache as
 groupadd --system guestbook
 usermod -aG guestbook www-data
 usermod -aG guestbook _gophernicus
-mkdir -p data/guestbook
-chown www-data:guestbook data/guestbook
-chmod 2770 data/guestbook
+mkdir -p /var/lib/blog103-guestbook
+chown www-data:guestbook /var/lib/blog103-guestbook
+chmod 2770 /var/lib/blog103-guestbook
 ```
 
 The setgid bit keeps new files in the `guestbook` group, and the app creates
@@ -525,8 +533,12 @@ gophernicus with `-nx`, which turns off scripts. If you serve the site under
 a `GOPHER_SELECTOR_BASE`, nothing else changes: gophernicus runs any
 executable under a `cgi-bin/` directory.
 
+If upgrading from the old `data/guestbook` location, stop both servers, move
+its contents to `GUESTBOOK_DIR` (the `blog103-guestbook` volume in Docker), and
+remove the old shared directory before restarting.
+
 If something goes wrong, visitors see a "not working right now" notice, and
-the details go to `data/guestbook/errors.log` (or syslog, if that file can't
+the details go to `/var/lib/blog103-guestbook/errors.log` (or syslog, if that file can't
 be written). Until the directory exists, the menu says the guest book is
 not set up yet. Republish after moving PHP or the blog: the script's path to
 both is written in at publish time.

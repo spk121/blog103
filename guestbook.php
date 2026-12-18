@@ -77,7 +77,10 @@ function guestbook_db(): PDO
             sender     TEXT    NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_guestbook_created ON guestbook (created_at);
-        CREATE INDEX IF NOT EXISTS idx_guestbook_sender  ON guestbook (sender, created_at);'
+        CREATE INDEX IF NOT EXISTS idx_guestbook_sender  ON guestbook (sender, created_at);
+        CREATE TABLE IF NOT EXISTS guestbook_events AS SELECT sender, created_at FROM guestbook;
+        CREATE INDEX IF NOT EXISTS idx_guestbook_events_created ON guestbook_events (created_at);
+        CREATE INDEX IF NOT EXISTS idx_guestbook_events_sender ON guestbook_events (sender, created_at);'
     );
 
     return $pdo;
@@ -100,6 +103,13 @@ function guestbook_recent(int $limit = GUESTBOOK_SHOW): array
     return $stmt->fetchAll();
 }
 
+/** Counts for sender-wide moderation, including entries outside the shown window. */
+function guestbook_sender_counts(): array
+{
+    return guestbook_db()->query('SELECT sender, COUNT(*) FROM guestbook GROUP BY sender')
+        ->fetchAll(PDO::FETCH_KEY_PAIR);
+}
+
 /**
  * Store an entry that guestbook_check() accepted, unless a limit stops it.
  * Returns null when stored, or a message saying why not.
@@ -120,15 +130,17 @@ function guestbook_add(?string $name, string $message, string $address): ?string
             return (int) $stmt->fetchColumn();
         };
         $since = static fn(int $seconds): string => gmdate('Y-m-d H:i:s', $now - $seconds);
+        $pdo->prepare('DELETE FROM guestbook_events WHERE created_at <= ?')
+            ->execute([$since(max(86400, GUESTBOOK_MIN_GAP_SECONDS))]);
 
         $refusal = null;
-        if ($count('SELECT COUNT(*) FROM guestbook WHERE sender = ? AND created_at > ?',
+        if ($count('SELECT COUNT(*) FROM guestbook_events WHERE sender = ? AND created_at > ?',
                 [$sender, $since(GUESTBOOK_MIN_GAP_SECONDS)]) > 0) {
             $refusal = 'You signed the guest book a moment ago. Please wait a minute before signing again.';
-        } elseif ($count('SELECT COUNT(*) FROM guestbook WHERE sender = ? AND created_at > ?',
+        } elseif ($count('SELECT COUNT(*) FROM guestbook_events WHERE sender = ? AND created_at > ?',
                 [$sender, $since(86400)]) >= GUESTBOOK_MAX_PER_ADDRESS) {
             $refusal = 'You have signed the guest book plenty today. Thank you! Come back tomorrow.';
-        } elseif ($count('SELECT COUNT(*) FROM guestbook WHERE created_at > ?',
+        } elseif ($count('SELECT COUNT(*) FROM guestbook_events WHERE created_at > ?',
                 [$since(86400)]) >= GUESTBOOK_MAX_PER_DAY) {
             $refusal = 'The guest book is full for today. Please try again tomorrow.';
         } elseif ($count('SELECT COUNT(*) FROM (SELECT message FROM guestbook ORDER BY id DESC LIMIT ?)
@@ -139,6 +151,8 @@ function guestbook_add(?string $name, string $message, string $address): ?string
         if ($refusal === null) {
             $pdo->prepare('INSERT INTO guestbook (name, message, created_at, sender) VALUES (?, ?, ?, ?)')
                 ->execute([$name, $message, gmdate('Y-m-d H:i:s', $now), $sender]);
+            $pdo->prepare('INSERT INTO guestbook_events (sender, created_at) VALUES (?, ?)')
+                ->execute([$sender, gmdate('Y-m-d H:i:s', $now)]);
         }
         $pdo->exec('COMMIT');
         return $refusal;
@@ -179,7 +193,7 @@ function guestbook_check(string $request): array|string
     $request = trim($request);
 
     // Control characters, and the invisible ones that reorder text on screen.
-    if (preg_match('/[\x00-\x1F\x7F\x{80}-\x{9F}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', $request)) {
+    if (preg_match('/[\x00-\x1F\x7F\x{80}-\x{9F}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', $request)) {
         return 'That entry has characters the guest book cannot show. Please use plain text.';
     }
 
@@ -206,7 +220,7 @@ function guestbook_check(string $request): array|string
         }
     }
 
-    if ($message === '') {
+    if (preg_match('/\A[\s\p{Z}]*\z/u', $message) === 1) {
         return 'Write a message after the |, like this:  name|Hello from the burrow!';
     }
 
@@ -220,10 +234,13 @@ function guestbook_has_address(string $text): bool
         '~[a-z][a-z0-9+.-]*://~i',                         // http://, gopher://, ...
         '~\b(?:https?|gophers?|ftp|mailto|url|www)\s*:~i', // URL:..., mailto:..., http: without //
         '~\bwww\d*\.~i',                                   // www.example
+        '~[a-z0-9.!#$%&\'*+/=?^_`{|}\~-]+@[a-z0-9-]+~i', // mailboxes, including name@host
         // example.com, example.co.uk, someone@example.org
-        '~\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\s*\.\s*(?:com|net|org|info|biz|io|co|me|us|uk|de|ru|cn|nl|fr|'
+        '~\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:[a-z]{2}|com|net|org|edu|gov|mil|int|info|biz|io|co|me|us|uk|de|ru|cn|nl|fr|'
             . 'jp|br|in|au|ca|eu|xyz|top|site|online|club|app|dev|ly|gg|tk|ml|ga|cf|gq|link|click|'
-            . 'shop|store|live|tv|cc|ws|pw|space|website|tech|fun|icu|buzz|zone|ai|sh|to)\b~i',
+            . 'shop|store|live|tv|cc|ws|pw|space|website|tech|fun|icu|buzz|zone|ai|sh|to|'
+            . 'museum|travel|aero|name|pro|jobs|mobi|cat|tel|asia|coop|email|blog|cloud|news|'
+            . 'digital|agency|company|network|social|world|today|solutions|services)\b~i',
     ];
     foreach ($patterns as $pattern) {
         if (preg_match($pattern, $text)) {
@@ -260,49 +277,82 @@ const GUESTBOOK_LOOKALIKES = [
     'a' => 'a@4', 'e' => 'e3', 'i' => 'i1!', 'o' => 'o0', 's' => 's5$', 't' => 't7', 'g' => 'g9', 'b' => 'b8',
 ];
 
-/** The blocked words as regular expressions, built once. */
-function guestbook_word_patterns(): array
+/**
+ * Find a blocked spelling with at most one state per letter of the rule.
+ * Stars can match adjacent letters without exploring exponentially many
+ * allocations. Exclamation marks can be either i substitutes or boundaries.
+ *
+ * @return array{int, int}|null Byte offsets of the word to mask.
+ */
+function guestbook_word_match(string $word, string $rule): ?array
 {
-    static $patterns = null;
-    if ($patterns !== null) {
-        return $patterns;
-    }
-
-    $patterns = [];
-    foreach (GUESTBOOK_BLOCKED_WORDS as $word) {
-        $anyPrefix = str_starts_with($word, '*');
-        $anySuffix = str_ends_with($word, '*');
-        $letters   = str_split(trim($word, '*'));
-
-        $regex = '';
+    $anyPrefix = str_starts_with($rule, '*');
+    $anySuffix = str_ends_with($rule, '*');
+    $letters = str_split(trim($rule, '*'));
+    $states = [];
+    $length = strlen($word);
+    for ($pos = 0; $pos < $length; $pos++) {
+        $next = [];
         foreach ($letters as $i => $letter) {
-            $class = '[' . preg_quote(GUESTBOOK_LOOKALIKES[$letter] ?? $letter, '/') . ']';
-            // Any letter but the first may be starred out.
-            $regex .= $i === 0 ? $class . '+' : '(?:' . $class . '|\*)+';
+            $matches = str_contains(GUESTBOOK_LOOKALIKES[$letter] ?? $letter, $word[$pos])
+                || ($i > 0 && $word[$pos] === '*');
+            if (!$matches) {
+                continue;
+            }
+            $start = $states[$i] ?? null; // Repeated letter.
+            if ($i > 0 && isset($states[$i - 1])) {
+                $start = min($start ?? $pos, $states[$i - 1]);
+            } elseif ($i === 0 && ($anyPrefix || $pos === 0 || $word[$pos - 1] === '!')) {
+                $start = min($start ?? $pos, $pos);
+            }
+            if ($start !== null) {
+                $next[$i] = $start;
+            }
         }
-        $patterns[] = '/' . ($anyPrefix ? '' : '^') . $regex . ($anySuffix ? '' : '$') . '/u';
+        $states = $next;
+        $start = $states[count($letters) - 1] ?? null;
+        if ($start === null || (!$anySuffix && $pos + 1 < $length && $word[$pos + 1] !== '!')) {
+            continue;
+        }
+        if ($anyPrefix) {
+            $boundary = strrpos(substr($word, 0, $start), '!');
+            $start = $boundary === false ? 0 : $boundary + 1;
+        }
+        $end = $anySuffix ? strpos($word, '!', $pos + 1) : $pos + 1;
+        return [$start, $end === false ? $length : $end];
     }
-    return $patterns;
+    return null;
+}
+
+function guestbook_filter_word(string $word): string
+{
+    // Rules use ASCII look-alikes; lowercasing ASCII also preserves byte offsets.
+    foreach (GUESTBOOK_BLOCKED_WORDS as $rule) {
+        $match = guestbook_word_match(strtolower($word), $rule);
+        if ($match !== null) {
+            [$start, $end] = $match;
+            $blocked = substr($word, $start, $end - $start);
+            return guestbook_filter_word(substr($word, 0, $start))
+                . u_substr($blocked, 0, 1) . str_repeat('*', max(1, u_strlen($blocked) - 1))
+                . guestbook_filter_word(substr($word, $end));
+        }
+    }
+    return $word;
 }
 
 /** Mask blocked words: the first letter stays, the rest become *. */
 function guestbook_filter(string $text): string
 {
     // A "word" here may contain look-alikes and stars, and ! between letters.
-    return preg_replace_callback(
+    $filtered = preg_replace_callback(
         '/[\p{L}\p{N}@$*]+(?:!+[\p{L}\p{N}@$*]+)*/u',
-        static function (array $m): string {
-            $word  = $m[0];
-            $lower = function_exists('mb_strtolower') ? mb_strtolower($word, 'UTF-8') : strtolower($word);
-            foreach (guestbook_word_patterns() as $pattern) {
-                if (preg_match($pattern, $lower)) {
-                    return u_substr($word, 0, 1) . str_repeat('*', max(1, u_strlen($word) - 1));
-                }
-            }
-            return $word;
-        },
+        static fn(array $m): string => guestbook_filter_word($m[0]),
         $text
-    ) ?? $text;
+    );
+    if ($filtered === null) {
+        throw new RuntimeException('Guest book filtering failed: ' . preg_last_error_msg());
+    }
+    return $filtered;
 }
 
 // --------------------------------------------------------------------------

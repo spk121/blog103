@@ -1,0 +1,12 @@
+# Written by blog admin. Delete this line to keep your own edits.
+# Never execute anything in here as a script.
+<FilesMatch "\.(?i:ph(p[0-9]?|tml|ar)|cgi|pl|py|s?html)$">
+  Require all denied
+</FilesMatch>
+RemoveHandler .php .phtml .phar .cgi .pl .py
+# Serve files only as their real type, and never let one run scripts
+# with the admin's origin, even if a browser decides to render it.
+<IfModule mod_headers.c>
+  Header set X-Content-Type-Options nosniff
+  Header set Content-Security-Policy sandbox
+</IfModule>

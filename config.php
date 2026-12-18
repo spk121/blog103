@@ -134,9 +134,10 @@ const GUESTBOOK_ENABLED = true;
 /**
  * Its own SQLite database, apart from the blog's. The gopher server's user
  * must be able to write here, and it should not be able to write to the
- * blog's database or credentials.
+ * blog's database or credentials. Keep this outside every HTTP document root
+ * and do not expose it through an alias.
  */
-define('GUESTBOOK_DIR', DATA_DIR . '/guestbook');
+define('GUESTBOOK_DIR', '/var/lib/blog103-guestbook');
 define('GUESTBOOK_DB', GUESTBOOK_DIR . '/guestbook.sqlite');
 
 /**
