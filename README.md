@@ -59,11 +59,13 @@ docker volume create blog103-data
 docker volume create blog103-uploads
 docker volume create blog103-gopher
 docker volume create blog103-guestbook
+docker volume create blog103-guestbook-secret
 docker run -d --name blog103 -p 80:80 -p 70:70 \
     -v blog103-data:/var/www/html/data \
     -v blog103-uploads:/var/www/html/uploads \
     -v blog103-gopher:/var/www/html/gopher \
     -v blog103-guestbook:/var/lib/blog103-guestbook \
+    -v blog103-guestbook-secret:/var/lib/blog103-guestbook-secret \
     blog103
 ```
 
@@ -140,7 +142,8 @@ publish.php     the publish button and its report
 
 admin.css
 data/           blog.sqlite, author.auth, login-throttle.json  (deny all)
-data/guestbook/ guestbook.sqlite, errors.log  (shared with the gopher server)
+/var/lib/blog103-guestbook/ guestbook.sqlite, errors.log  (shared with the gopher server)
+/var/lib/blog103-guestbook-secret/ key  (separate from database backups)
 uploads/        media files                                    (no scripts)
 gopher/         the rendered gopher site: releases/<token>/ and a current symlink
 ```
@@ -191,7 +194,8 @@ Guest book, same file:
 | Constant | Default | Notes |
 | --- | --- | --- |
 | `GUESTBOOK_ENABLED` | `true` | `false` drops the links and script at the next publish |
-| `GUESTBOOK_DIR` | `data/guestbook` | Holds `guestbook.sqlite`; must be writable by both users (see below) |
+| `GUESTBOOK_DIR` | `/var/lib/blog103-guestbook` | Holds `guestbook.sqlite`; must be writable by both users (see below) |
+| `GUESTBOOK_KEY_FILE` | `/var/lib/blog103-guestbook-secret/key` | Stable sender-hash key, readable by both users and kept outside database backups |
 | `GUESTBOOK_PHP_BINARY` | `''` | PHP for the script's `#!` line. Empty means the first of `/usr/local/bin/php`, `/usr/bin/php` |
 | `GUESTBOOK_SHOW` | 100 | Most recent entries shown |
 | `GUESTBOOK_MAX_CHARS` | 255 | Longest entry, name and bar included |
@@ -496,7 +500,7 @@ entries too.
 
 **Moderation** is the *Guest book* page in the admin. It lists the latest 300
 entries, with a delete button on each, and a button to delete everything from
-one sender. Visitors' addresses are never stored, only a short hash of
+one sender. Visitors' addresses are never stored, only a short keyed hash of
 them, which is enough to group entries by sender and enforce the limits.
 
 ### Why a separate database
@@ -523,7 +527,23 @@ usermod -aG guestbook _gophernicus
 mkdir -p /var/lib/blog103-guestbook
 chown www-data:guestbook /var/lib/blog103-guestbook
 chmod 2770 /var/lib/blog103-guestbook
+install -d -o root -g guestbook -m 750 /var/lib/blog103-guestbook-secret
+if [ ! -e /var/lib/blog103-guestbook-secret/key ]; then
+    (umask 077; php -r 'echo bin2hex(random_bytes(32));' > /var/lib/blog103-guestbook-secret/key)
+fi
+chown root:guestbook /var/lib/blog103-guestbook-secret/key
+chmod 640 /var/lib/blog103-guestbook-secret/key
 ```
+
+Docker creates this key on first startup; keep its separate named volume
+across container replacements. Back up the key separately from the database
+and restrict access to it. Losing or changing it breaks sender grouping and
+per-sender rate limits for existing entries. On upgrade, the database's old
+unkeyed sender tags are converted to keyed tags, preserving sender grouping
+and rate limits. Older database backups still contain the unkeyed tags. To
+remove remnants of previously deleted records from the live database, stop
+both servers after the first upgrade request, then run
+`sqlite3 /var/lib/blog103-guestbook/guestbook.sqlite 'VACUUM;'`.
 
 The setgid bit keeps new files in the `guestbook` group, and the app creates
 the database group-writable. Then restart Apache and the gopher server so

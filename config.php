@@ -139,6 +139,7 @@ const GUESTBOOK_ENABLED = true;
  */
 define('GUESTBOOK_DIR', '/var/lib/blog103-guestbook');
 define('GUESTBOOK_DB', GUESTBOOK_DIR . '/guestbook.sqlite');
+define('GUESTBOOK_KEY_FILE', '/var/lib/blog103-guestbook-secret/key');
 
 /**
  * The PHP command-line binary the gopher server runs the script with. Gopher

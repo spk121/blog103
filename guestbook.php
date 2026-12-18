@@ -56,19 +56,19 @@ function guestbook_db(): PDO
         } finally {
             umask($old);
         }
-        if (!$created || !@chmod(GUESTBOOK_DB, 0660)) {
+        if (!$created) {
             throw new GuestbookUnavailable('The guest book cannot be created: '
                 . GUESTBOOK_DIR . ' is not writable.');
         }
     }
 
-    $pdo = new PDO('sqlite:' . GUESTBOOK_DB, null, null, [
+    $db = new PDO('sqlite:' . GUESTBOOK_DB, null, null, [
         PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES   => false,
     ]);
-    $pdo->exec('PRAGMA busy_timeout = 5000');
-    $pdo->exec(
+    $db->exec('PRAGMA busy_timeout = 5000');
+    $db->exec(
         'CREATE TABLE IF NOT EXISTS guestbook (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             name       TEXT,
@@ -80,10 +80,45 @@ function guestbook_db(): PDO
         CREATE INDEX IF NOT EXISTS idx_guestbook_sender  ON guestbook (sender, created_at);
         CREATE TABLE IF NOT EXISTS guestbook_events AS SELECT sender, created_at FROM guestbook;
         CREATE INDEX IF NOT EXISTS idx_guestbook_events_created ON guestbook_events (created_at);
-        CREATE INDEX IF NOT EXISTS idx_guestbook_events_sender ON guestbook_events (sender, created_at);'
+        CREATE INDEX IF NOT EXISTS idx_guestbook_events_sender ON guestbook_events (sender, created_at);
+        CREATE TABLE IF NOT EXISTS guestbook_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
     );
 
+    if (!$db->query("SELECT 1 FROM guestbook_meta WHERE key = 'keyed_senders'")->fetchColumn()) {
+        $key = guestbook_sender_key();
+        $db->exec('PRAGMA secure_delete = ON');
+        $db->exec('BEGIN IMMEDIATE');
+        try {
+            if (!$db->query("SELECT 1 FROM guestbook_meta WHERE key = 'keyed_senders'")->fetchColumn()) {
+                $senders = $db->query('SELECT sender FROM guestbook UNION SELECT sender FROM guestbook_events')->fetchAll(PDO::FETCH_COLUMN);
+                $db->exec('CREATE TEMP TABLE sender_migration (old TEXT PRIMARY KEY, tag TEXT NOT NULL)');
+                $insert = $db->prepare('INSERT INTO sender_migration (old, tag) VALUES (?, ?)');
+                foreach ($senders as $sender) {
+                    $insert->execute([$sender, substr(hash_hmac('sha256', $sender, $key), 0, 16)]);
+                }
+                $db->exec('UPDATE guestbook SET sender = (SELECT tag FROM sender_migration WHERE old = guestbook.sender)');
+                $db->exec('UPDATE guestbook_events SET sender = (SELECT tag FROM sender_migration WHERE old = guestbook_events.sender)');
+                $db->exec('DROP TABLE sender_migration');
+                $db->exec("INSERT INTO guestbook_meta (key, value) VALUES ('keyed_senders', '1')");
+            }
+            $db->exec('COMMIT');
+        } catch (Throwable $e) {
+            $db->exec('ROLLBACK');
+            throw $e;
+        }
+    }
+
+    $pdo = $db;
     return $pdo;
+}
+
+function guestbook_sender_key(): string
+{
+    $key = @file_get_contents(GUESTBOOK_KEY_FILE);
+    if ($key === false || strlen($key) < 32) {
+        throw new GuestbookUnavailable('The guest book sender key is missing or unreadable.');
+    }
+    return $key;
 }
 
 /**
@@ -92,7 +127,8 @@ function guestbook_db(): PDO
  */
 function guestbook_sender_tag(string $address): string
 {
-    return substr(hash('sha256', 'guestbook-sender:' . $address), 0, 16);
+    $legacy = substr(hash('sha256', 'guestbook-sender:' . $address), 0, 16);
+    return substr(hash_hmac('sha256', $legacy, guestbook_sender_key()), 0, 16);
 }
 
 /** @return list<array{id: int|string, name: ?string, message: string, created_at: string, sender: string}> */
@@ -190,8 +226,6 @@ function guestbook_check(string $request): array|string
         return 'That entry has characters the guest book cannot read. Please use plain text.';
     }
 
-    $request = trim($request);
-
     // Control characters, and the invisible ones that reorder text on screen.
     if (preg_match('/[\x00-\x1F\x7F\x{80}-\x{9F}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', $request)) {
         return 'That entry has characters the guest book cannot show. Please use plain text.';
@@ -202,6 +236,8 @@ function guestbook_check(string $request): array|string
         return 'Entries are limited to ' . GUESTBOOK_MAX_CHARS . ' characters, and that one has '
             . $length . '. Please shorten it.';
     }
+
+    $request = trim($request);
 
     if (guestbook_has_address($request)) {
         return 'Web and gopher addresses are not allowed in the guest book.';
@@ -235,16 +271,17 @@ function guestbook_has_address(string $text): bool
         '~\b(?:https?|gophers?|ftp|mailto|url|www)\s*:~i', // URL:..., mailto:..., http: without //
         '~\bwww\d*\.~i',                                   // www.example
         '~[a-z0-9.!#$%&\'*+/=?^_`{|}\~-]+@[a-z0-9-]+~i', // mailboxes, including name@host
-        // example.com, example.co.uk, someone@example.org
-        '~\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:[a-z]{2}|com|net|org|edu|gov|mil|int|info|biz|io|co|me|us|uk|de|ru|cn|nl|fr|'
-            . 'jp|br|in|au|ca|eu|xyz|top|site|online|club|app|dev|ly|gg|tk|ml|ga|cf|gq|link|click|'
-            . 'shop|store|live|tv|cc|ws|pw|space|website|tech|fun|icu|buzz|zone|ai|sh|to|'
-            . 'museum|travel|aero|name|pro|jobs|mobi|cat|tel|asia|coop|email|blog|cloud|news|'
-            . 'digital|agency|company|network|social|world|today|solutions|services)\b~i',
     ];
     foreach ($patterns as $pattern) {
         if (preg_match($pattern, $text)) {
             return true;
+        }
+    }
+    if (preg_match_all('~(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[a-z0-9-]+|\p{L}{2,})(?![\p{L}\p{N}-])~iu', $text, $domains)) {
+        foreach ($domains[0] as $domain) {
+            if (!in_array(strtolower($domain), ['e.g', 'i.e'], true)) {
+                return true;
+            }
         }
     }
     return false;
@@ -282,21 +319,30 @@ const GUESTBOOK_LOOKALIKES = [
  * Stars can match adjacent letters without exploring exponentially many
  * allocations. Exclamation marks can be either i substitutes or boundaries.
  *
- * @return array{int, int}|null Byte offsets of the word to mask.
+ * @return list<array{int, int}> Byte offsets of words to mask.
  */
-function guestbook_word_match(string $word, string $rule): ?array
+function guestbook_word_matches(string $word, string $rule): array
 {
     $anyPrefix = str_starts_with($rule, '*');
     $anySuffix = str_ends_with($rule, '*');
     $letters = str_split(trim($rule, '*'));
     $states = [];
     $length = strlen($word);
+    $boundaries = [];
+    $boundary = 0;
+    for ($pos = 0; $pos < $length; $pos++) {
+        $boundaries[$pos] = $boundary;
+        if ($word[$pos] === '!') {
+            $boundary = $pos + 1;
+        }
+    }
+    $matches = [];
     for ($pos = 0; $pos < $length; $pos++) {
         $next = [];
         foreach ($letters as $i => $letter) {
-            $matches = str_contains(GUESTBOOK_LOOKALIKES[$letter] ?? $letter, $word[$pos])
+            $letterMatches = str_contains(GUESTBOOK_LOOKALIKES[$letter] ?? $letter, $word[$pos])
                 || ($i > 0 && $word[$pos] === '*');
-            if (!$matches) {
+            if (!$letterMatches) {
                 continue;
             }
             $start = $states[$i] ?? null; // Repeated letter.
@@ -315,29 +361,50 @@ function guestbook_word_match(string $word, string $rule): ?array
             continue;
         }
         if ($anyPrefix) {
-            $boundary = strrpos(substr($word, 0, $start), '!');
-            $start = $boundary === false ? 0 : $boundary + 1;
+            $start = $boundaries[$start];
         }
         $end = $anySuffix ? strpos($word, '!', $pos + 1) : $pos + 1;
-        return [$start, $end === false ? $length : $end];
+        $end = $end === false ? $length : $end;
+        $matches[] = [$start, $end];
+        $pos = $end - 1;
+        $states = [];
     }
-    return null;
+    return $matches;
 }
 
 function guestbook_filter_word(string $word): string
 {
     // Rules use ASCII look-alikes; lowercasing ASCII also preserves byte offsets.
+    $lower = strtolower($word);
+    $matches = [];
     foreach (GUESTBOOK_BLOCKED_WORDS as $rule) {
-        $match = guestbook_word_match(strtolower($word), $rule);
-        if ($match !== null) {
-            [$start, $end] = $match;
-            $blocked = substr($word, $start, $end - $start);
-            return guestbook_filter_word(substr($word, 0, $start))
-                . u_substr($blocked, 0, 1) . str_repeat('*', max(1, u_strlen($blocked) - 1))
-                . guestbook_filter_word(substr($word, $end));
+        foreach (guestbook_word_matches($lower, $rule) as [$start, $end]) {
+            $blocked = substr($lower, $start, $end - $start);
+            if (ctype_digit($blocked) || in_array($blocked, ['assess', 'assessment', 'shiitake'], true)) {
+                continue;
+            }
+            $matches[] = [$start, $end];
         }
     }
-    return $word;
+    sort($matches);
+    $merged = [];
+    foreach ($matches as [$start, $end]) {
+        $last = count($merged) - 1;
+        if ($last >= 0 && $start < $merged[$last][1]) {
+            $merged[$last][1] = max($merged[$last][1], $end);
+        } else {
+            $merged[] = [$start, $end];
+        }
+    }
+    $result = '';
+    $offset = 0;
+    foreach ($merged as [$start, $end]) {
+        $blocked = substr($word, $start, $end - $start);
+        $result .= substr($word, $offset, $start - $offset)
+            . u_substr($blocked, 0, 1) . str_repeat('*', max(1, u_strlen($blocked) - 1));
+        $offset = $end;
+    }
+    return $result . substr($word, $offset);
 }
 
 /** Mask blocked words: the first letter stays, the rest become *. */
@@ -463,7 +530,7 @@ function guestbook_respond(string $request, string $address): string
     $notice = '';
 
     try {
-        if (trim($request) !== '') {
+        if ($request !== '') {
             $checked = guestbook_check($request);
             if (is_string($checked)) {
                 $notice = 'Not added: ' . $checked;

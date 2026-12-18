@@ -80,6 +80,18 @@ chown -R www-data:guestbook /var/lib/blog103-guestbook
 chmod 2770 /var/lib/blog103-guestbook
 find /var/lib/blog103-guestbook -type f -exec chmod 660 {} +
 
+mkdir -p /var/lib/blog103-guestbook-secret
+chown root:guestbook /var/lib/blog103-guestbook-secret
+chmod 750 /var/lib/blog103-guestbook-secret
+if [ ! -e /var/lib/blog103-guestbook-secret/key ]; then
+    key_tmp=$(mktemp /var/lib/blog103-guestbook-secret/.key.XXXXXXXX)
+    php -r 'echo bin2hex(random_bytes(32));' > "$key_tmp"
+    chown root:guestbook "$key_tmp"
+    chmod 640 "$key_tmp"
+    ln "$key_tmp" /var/lib/blog103-guestbook-secret/key 2>/dev/null || true
+    rm -f "$key_tmp"
+fi
+
 apache2ctl -D FOREGROUND &
 apache_pid=$!
 

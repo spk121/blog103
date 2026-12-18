@@ -35,6 +35,9 @@ if (is_post()) {
         }
     } catch (GuestbookUnavailable $e) {
         flash('error', $e->getMessage());
+    } catch (PDOException $e) {
+        error_log('guestbook: ' . $e);
+        flash('error', 'The guest book database is unavailable. See “The guest book” in README.md.');
     }
     redirect('signatures.php');
 }
@@ -47,6 +50,10 @@ try {
     $perSender = guestbook_sender_counts();
 } catch (GuestbookUnavailable $e) {
     $problem = $e->getMessage();
+} catch (PDOException $e) {
+    error_log('guestbook: ' . $e);
+    $entries = [];
+    $problem = 'The guest book database is unavailable.';
 }
 
 page_head('Guest book', 'guestbook');
