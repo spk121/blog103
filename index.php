@@ -119,6 +119,9 @@ page_head('Entries', 'entries');
           <span class="badge badge-<?= $visible ? 'live' : 'draft' ?>">
             <?= $visible ? 'Public' : 'Draft' ?>
           </span>
+          <?php if ((int) $entry['pin'] > 0): ?>
+            <span class="badge badge-pin" title="Pinned to the top of the gopher front page">Pin <?= (int) $entry['pin'] ?></span>
+          <?php endif; ?>
         </td>
         <td class="col-attach">
           <?php

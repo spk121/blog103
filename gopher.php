@@ -182,7 +182,8 @@ function gopher_preview(): array
 {
     $row = db()->query(
         'SELECT COUNT(*) AS entries,
-                COALESCE(SUM(body IS NOT NULL AND body <> \'\'), 0) AS with_text
+                COALESCE(SUM(body IS NOT NULL AND body <> \'\'), 0) AS with_text,
+                COALESCE(SUM(pin > 0), 0) AS pinned
          FROM entries WHERE visible = 1'
     )->fetch();
 
@@ -197,10 +198,105 @@ function gopher_preview(): array
 
     return [
         'entries' => $entries,
+        'pinned'  => (int) $row['pinned'],
         'text'    => (int) $row['with_text'],
         'media'   => (int) $media['n'],
-        'pages'   => max(1, (int) ceil($entries / GOPHER_ENTRIES_PER_PAGE)),
+        'pages'   => max(1, (int) ceil(($entries - (int) $row['pinned']) / GOPHER_ENTRIES_PER_PAGE)),
     ];
+}
+
+/**
+ * The menu lines for one entry: its heading, media, text and links. Copies
+ * media into $root and writes the text file as it goes.
+ *
+ * @param array<string, true> $copied media already copied, by filename
+ */
+function gopher_entry_block(array $entry, bool $pinnedEntry, string $root, array &$report, array &$copied): string
+{
+    $id    = (int) $entry['id'];
+    $date  = fmt_datetime($entry['created_at'], GOPHER_DATE_FORMAT);
+    $title = trim((string) ($entry['title'] ?? ''));
+
+    // With no title of its own, the date becomes the title. A pinned
+    // entry with a title shows just the title: it is not part of the
+    // dated list.
+    if ($title === '') {
+        $block = gopher_info($date);
+    } elseif ($pinnedEntry) {
+        $block = gopher_info(gopher_tidy($title));
+    } else {
+        $block = gopher_info($date . '  ' . gopher_tidy($title));
+    }
+
+    // Media first, in the slot order the author chose.
+    foreach (entry_media($id) as $item) {
+        $type = GOPHER_MEDIA_TYPES[$item['kind']] ?? '9';
+        if ($item['kind'] === 'image' && $item['mime'] === 'image/gif') {
+            $type = 'g';
+        }
+
+        $source = UPLOAD_DIR . '/' . $item['filename'];
+        if (!is_file($source)) {
+            $report['warnings'][] = 'Entry ' . $id . ': the file for '
+                . $item['original_name'] . ' is missing from uploads, so it was skipped.';
+            continue;
+        }
+
+        if (!isset($copied[$item['filename']])) {
+            gopher_mkdir($root . '/media');
+            if (!@copy($source, $root . '/media/' . $item['filename'])) {
+                throw new RuntimeException('Cannot copy ' . $item['filename']);
+            }
+            @chmod($root . '/media/' . $item['filename'], 0644);
+            $copied[$item['filename']] = true;
+            $report['media_files']++;
+            $report['bytes'] += (int) $item['bytes'];
+        }
+
+        $block .= gopher_line(
+            $type,
+            gopher_tidy($item['original_name']),
+            gopher_selector('media/' . $item['filename']),
+            '  '
+        );
+    }
+
+    // Then the text.
+    $entryText = gopher_entry_text($entry);
+    $body = $entryText['body'];
+    if ($body !== '') {
+        $name = sprintf('entries/%04d.txt', $id);
+        $text = GOPHER_TEXT_CRLF ? str_replace("\n", "\r\n", $body) : $body;
+        $report['bytes'] += gopher_put($root . '/' . $name, $text);
+        $report['text_files']++;
+
+        if (preg_match('/^\.$/m', $body)) {
+            $report['warnings'][] = 'Entry ' . $id . ' has a line containing only a period. '
+                . 'Some gopher servers read that as end of file and will truncate it there.';
+        }
+
+        $block .= gopher_line(
+            '0',
+            gopher_truncate(gopher_tidy($entryText['preview']), GOPHER_LINK_PREVIEW_CHARS),
+            gopher_selector($name),
+            '  '
+        );
+    }
+
+    // Then the outside world.
+    foreach (entry_links($id) as $link) {
+        $label = trim((string) ($link['label'] ?? ''));
+        $block .= gopher_line(
+            'h',
+            gopher_tidy($label !== '' ? $label : $link['url']),
+            'URL:' . $link['url'],
+            '  '
+        );
+    }
+
+    $block .= gopher_info();
+    $report['entries']++;
+    return $block;
 }
 
 /**
@@ -213,9 +309,24 @@ function gopher_build(string $root): array
         'media_files' => 0, 'bytes' => 0, 'warnings' => [],
     ];
 
-    $entries = db()->query(
+    // Pinned entries sit at the top of page 1, highest pin first, ties
+    // newest first. They are left out of the dated list and its pages.
+    // One query, split here, so an entry saved mid-publish can't land in
+    // both lists or neither.
+    $pinned = [];
+    $entries = [];
+    $all = db()->query(
         'SELECT * FROM entries WHERE visible = 1 ORDER BY created_at DESC, id DESC'
     )->fetchAll();
+    foreach ($all as $entry) {
+        if ((int) $entry['pin'] > 0) {
+            $pinned[] = $entry;
+        } else {
+            $entries[] = $entry;
+        }
+    }
+    // usort is stable, so equal pins keep the newest-first order.
+    usort($pinned, static fn(array $a, array $b): int => (int) $b['pin'] <=> (int) $a['pin']);
 
     $pages = max(1, (int) ceil(count($entries) / GOPHER_ENTRIES_PER_PAGE));
     $copied = [];
@@ -247,6 +358,12 @@ function gopher_build(string $root): array
         }
         $menu .= gopher_info();
 
+        if ($page === 1) {
+            foreach ($pinned as $entry) {
+                $menu .= gopher_entry_block($entry, true, $root, $report, $copied);
+            }
+        }
+
         if ($guestbook && $page === 1) {
             $menu .= gopher_line('1', 'Read the guest book', guestbook_selector());
             $menu .= gopher_line('7', 'Sign the guest book (name|brief comment)', guestbook_selector());
@@ -254,86 +371,10 @@ function gopher_build(string $root): array
         }
 
         foreach ($chunk as $entry) {
-            $id    = (int) $entry['id'];
-            $date  = fmt_datetime($entry['created_at'], GOPHER_DATE_FORMAT);
-            $title = trim((string) ($entry['title'] ?? ''));
-
-            // With no title of its own, the date becomes the title.
-            $menu .= gopher_info(
-                $title !== '' ? $date . '  ' . gopher_tidy($title) : $date
-            );
-
-            // Media first, in the slot order the author chose.
-            foreach (entry_media($id) as $item) {
-                $type = GOPHER_MEDIA_TYPES[$item['kind']] ?? '9';
-                if ($item['kind'] === 'image' && $item['mime'] === 'image/gif') {
-                    $type = 'g';
-                }
-
-                $source = UPLOAD_DIR . '/' . $item['filename'];
-                if (!is_file($source)) {
-                    $report['warnings'][] = 'Entry ' . $id . ': the file for '
-                        . $item['original_name'] . ' is missing from uploads, so it was skipped.';
-                    continue;
-                }
-
-                if (!isset($copied[$item['filename']])) {
-                    gopher_mkdir($root . '/media');
-                    if (!@copy($source, $root . '/media/' . $item['filename'])) {
-                        throw new RuntimeException('Cannot copy ' . $item['filename']);
-                    }
-                    @chmod($root . '/media/' . $item['filename'], 0644);
-                    $copied[$item['filename']] = true;
-                    $report['media_files']++;
-                    $report['bytes'] += (int) $item['bytes'];
-                }
-
-                $menu .= gopher_line(
-                    $type,
-                    gopher_tidy($item['original_name']),
-                    gopher_selector('media/' . $item['filename']),
-                    '  '
-                );
-            }
-
-            // Then the text.
-            $entryText = gopher_entry_text($entry);
-            $body = $entryText['body'];
-            if ($body !== '') {
-                $name = sprintf('entries/%04d.txt', $id);
-                $text = GOPHER_TEXT_CRLF ? str_replace("\n", "\r\n", $body) : $body;
-                $report['bytes'] += gopher_put($root . '/' . $name, $text);
-                $report['text_files']++;
-
-                if (preg_match('/^\.$/m', $body)) {
-                    $report['warnings'][] = 'Entry ' . $id . ' has a line containing only a period. '
-                        . 'Some gopher servers read that as end of file and will truncate it there.';
-                }
-
-                $menu .= gopher_line(
-                    '0',
-                    gopher_truncate(gopher_tidy($entryText['preview']), GOPHER_LINK_PREVIEW_CHARS),
-                    gopher_selector($name),
-                    '  '
-                );
-            }
-
-            // Then the outside world.
-            foreach (entry_links($id) as $link) {
-                $label = trim((string) ($link['label'] ?? ''));
-                $menu .= gopher_line(
-                    'h',
-                    gopher_tidy($label !== '' ? $label : $link['url']),
-                    'URL:' . $link['url'],
-                    '  '
-                );
-            }
-
-            $menu .= gopher_info();
-            $report['entries']++;
+            $menu .= gopher_entry_block($entry, false, $root, $report, $copied);
         }
 
-        if ($chunk === []) {
+        if ($chunk === [] && $pinned === []) {
             $menu .= gopher_info('Nothing has been published yet.');
             $menu .= gopher_info();
         }

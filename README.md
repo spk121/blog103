@@ -165,6 +165,7 @@ All in `config.php`:
 | `APP_TIMEZONE` | `America/Los_Angeles` | **Change this.** Times are stored UTC and shown in this zone |
 | `MAX_MEDIA_PER_ENTRY` | 4 | Also enforced by a CHECK constraint, so changing it needs a migration |
 | `MAX_LINKS_PER_ENTRY` | 4 | Same |
+| `MAX_PIN` | 999 | Highest pin number. Also enforced by a CHECK constraint |
 | `MAX_UPLOAD_BYTES` | 32 MB | Must be under PHP's `upload_max_filesize` and `post_max_size` |
 | `MAX_TITLE_CHARS` | 200 | Checked on the server as well as in the form |
 | `MAX_BODY_CHARS` | 200,000 | Same |
@@ -213,6 +214,7 @@ entries
   body         TEXT      nullable
   body_format  TEXT      NOT NULL, CHECK IN ('wrap', 'pre')
   visible      INTEGER   NOT NULL, CHECK IN (0, 1)     0 = draft, 1 = public
+  pin          INTEGER   NOT NULL, CHECK 0..MAX_PIN   0 = dated list, above 0 = pinned
   created_at   TEXT      NOT NULL   UTC 'YYYY-MM-DD HH:MM:SS'
   updated_at   TEXT      NOT NULL   UTC, rewritten on every save
 
@@ -380,6 +382,33 @@ An entry with no title of its own shows just its creation date, which then
 serves as the title. Newest entries come first. Past
 `GOPHER_ENTRIES_PER_PAGE` entries the menu gains next and previous links to
 further menus.
+
+### Pinned entries
+
+Give an entry a **Pin** number above 0 in the editor and it moves out of the
+dated list to the top of page 1, above the guest book links. Use it for an
+"About this blog" entry, or one whose links point at friends' blogs and
+your other sites. The highest number comes first. Entries with the same
+number go newest first. A pinned entry with a title shows the title alone,
+without its date. Pinned entries don't count towards
+`GOPHER_ENTRIES_PER_PAGE`, and only public ones are shown. Set the pin back to
+0 to return the entry to its place in the dated list.
+
+```
+iA gopher blog
+i=============
+i
+iAbout this blog
+0  This is a gopher blog about...
+i
+iFriends' holes
+h  Somebody's phlog
+i
+1Read the guest book
+7Sign the guest book (name|brief comment)
+i
+i2026-08-28 07:15  Harbour notes, late August
+```
 
 ### Entry text
 
@@ -680,6 +709,7 @@ Title: Harbour notes, late August
 Created: 2026-08-28 07:15:00 -07:00
 Format: wrap
 Visible: yes
+Pin: 5
 Media: harbour.png
 Media: halyards.wav
 Link: https://example.org/tide-tables Tide tables for the month
@@ -693,6 +723,7 @@ The tide was out for most of the afternoon...
 | `Created` | yes | `2026-08-28`, `2026-08-28 07:15`, or with seconds and an offset: `2026-08-28 07:15:00 -07:00`, `2026-08-28T14:15:00Z`. With no offset the time is in `APP_TIMEZONE`; with no time it is midnight |
 | `Format` | no | `wrap` (the default) or `pre`; see [Entry text](#entry-text) |
 | `Visible` | no | `yes` or `no` (the default, so imports arrive as drafts unless they say otherwise) |
+| `Pin` | no | `0` (the default, not pinned) up to `MAX_PIN`; see [Pinned entries](#pinned-entries). Export writes it only for pinned entries |
 | `Media` | no | A file name: in `media/` for a directory import, beside the `.txt` file for a single-file import, or else the stored name of a file already in the library. No directory parts. Up to four lines, in display order |
 | `Link` | no | An address, then optionally a space and the link text. Up to four lines |
 
