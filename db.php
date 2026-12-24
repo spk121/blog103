@@ -6,6 +6,8 @@ declare(strict_types=1);
  *
  * Storage rules:
  *  - all timestamps are UTC 'YYYY-MM-DD HH:MM:SS' strings
+ *  - entries.pin is 0 for an ordinary post; above 0 the post is pinned to
+ *    the top of the gopher front page, higher numbers first
  *  - entry_media and entry_links use position 0..3, which is both the display
  *    order and the mechanism that enforces the four-slot limit
  */
@@ -34,6 +36,7 @@ function db_migrate(PDO $pdo): void
 {
     $maxMedia = MAX_MEDIA_PER_ENTRY - 1;
     $maxLinks = MAX_LINKS_PER_ENTRY - 1;
+    $maxPin   = MAX_PIN;
 
     $pdo->exec(<<<SQL
         CREATE TABLE IF NOT EXISTS entries (
@@ -44,6 +47,8 @@ function db_migrate(PDO $pdo): void
                         CHECK (body_format IN ('wrap', 'pre')),
             visible     INTEGER NOT NULL DEFAULT 0
                         CHECK (visible IN (0, 1)),
+            pin         INTEGER NOT NULL DEFAULT 0
+                        CHECK (pin BETWEEN 0 AND $maxPin),
             created_at  TEXT    NOT NULL,
             updated_at  TEXT    NOT NULL
         );
@@ -164,7 +169,7 @@ function entry_links(int $entryId): array
 /**
  * Insert or update an entry along with its media slots and links.
  *
- * @param array $data  title, body, body_format, visible, created_at
+ * @param array $data  title, body, body_format, visible, pin (optional, default 0), created_at
  * @param array $media list of media ids in slot order (already validated)
  * @param array $links list of ['url' => ..., 'label' => ...] in slot order
  * @return int the entry id
@@ -185,14 +190,15 @@ function entry_save(?int $id, array $data, array $media, array $links): int
 
         if ($id === null) {
             $stmt = $pdo->prepare(
-                'INSERT INTO entries (title, body, body_format, visible, created_at, updated_at)
-                 VALUES (:title, :body, :format, :visible, :created, :updated)'
+                'INSERT INTO entries (title, body, body_format, visible, pin, created_at, updated_at)
+                 VALUES (:title, :body, :format, :visible, :pin, :created, :updated)'
             );
             $stmt->execute([
                 ':title'   => $data['title'],
                 ':body'    => $data['body'],
                 ':format'  => $data['body_format'],
                 ':visible' => $data['visible'],
+                ':pin'     => (int) ($data['pin'] ?? 0),
                 ':created' => $data['created_at'] ?: $now,
                 ':updated' => $now,
             ]);
@@ -201,7 +207,7 @@ function entry_save(?int $id, array $data, array $media, array $links): int
             $stmt = $pdo->prepare(
                 'UPDATE entries
                  SET title = :title, body = :body, body_format = :format,
-                     visible = :visible, created_at = :created, updated_at = :updated
+                     visible = :visible, pin = :pin, created_at = :created, updated_at = :updated
                  WHERE id = :id'
             );
             $stmt->execute([
@@ -209,6 +215,7 @@ function entry_save(?int $id, array $data, array $media, array $links): int
                 ':body'    => $data['body'],
                 ':format'  => $data['body_format'],
                 ':visible' => $data['visible'],
+                ':pin'     => (int) ($data['pin'] ?? 0),
                 ':created' => $data['created_at'],
                 ':updated' => $now,
                 ':id'      => $id,

@@ -26,7 +26,7 @@ declare(strict_types=1);
  * Field names are not case-sensitive. Files are UTF-8; CRLF is accepted.
  */
 
-const PORT_ENTRY_FIELDS = ['title', 'created', 'format', 'visible', 'media', 'link'];
+const PORT_ENTRY_FIELDS = ['title', 'created', 'format', 'visible', 'pin', 'media', 'link'];
 const PORT_META_FIELDS  = ['original-name', 'uploaded'];
 
 // --------------------------------------------------------------------------
@@ -152,7 +152,7 @@ function port_check_fields(array $fields, array $known, array $repeatable, strin
  * still check its Media lines and report every problem in one pass.
  *
  * @return array{entry: array, errors: list<string>}
- *   entry: title, body, body_format, visible, created_at,
+ *   entry: title, body, body_format, visible, pin, created_at,
  *          media (list of [name, line]), links (list of ['url', 'label'])
  */
 function port_parse_entry(string $text, string $file): array
@@ -168,6 +168,7 @@ function port_parse_entry(string $text, string $file): array
         'body'        => null,
         'body_format' => 'wrap',
         'visible'     => 0,
+        'pin'         => 0,
         'created_at'  => null,
         'media'       => [],
         'links'       => [],
@@ -206,6 +207,15 @@ function port_parse_entry(string $text, string $file): array
                     $errors[] = $at . 'Visible must be "yes" or "no".';
                 }
                 $entry['visible'] = $visible === 'yes' ? 1 : 0;
+                break;
+
+            case 'pin':
+                $pin = filter_var($value, FILTER_VALIDATE_INT,
+                    ['options' => ['min_range' => 0, 'max_range' => MAX_PIN]]);
+                if ($pin === false) {
+                    $errors[] = $at . 'Pin must be a whole number from 0 (not pinned) to ' . MAX_PIN . '.';
+                }
+                $entry['pin'] = $pin === false ? 0 : $pin;
                 break;
 
             case 'media':
@@ -308,6 +318,9 @@ function port_format_entry(array $entry, array $media, array $links): string
     $lines[] = 'Created: ' . port_format_datetime($entry['created_at']);
     $lines[] = 'Format: ' . $entry['body_format'];
     $lines[] = 'Visible: ' . ((int) $entry['visible'] === 1 ? 'yes' : 'no');
+    if ((int) ($entry['pin'] ?? 0) > 0) {
+        $lines[] = 'Pin: ' . (int) $entry['pin'];
+    }
     foreach ($media as $item) {
         $lines[] = 'Media: ' . $item['filename'];
     }

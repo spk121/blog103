@@ -30,6 +30,7 @@ $form = [
     'body'        => '',
     'body_format' => 'wrap',
     'visible'     => 0,
+    'pin'         => '0',
     'created'     => dt_to_input(null),
     'media'       => array_fill(0, MAX_MEDIA_PER_ENTRY, ''),
     'links'       => array_fill(0, MAX_LINKS_PER_ENTRY, ['url' => '', 'label' => '']),
@@ -40,6 +41,7 @@ if ($entry !== null) {
     $form['body']        = (string) ($entry['body'] ?? '');
     $form['body_format'] = $entry['body_format'];
     $form['visible']     = (int) $entry['visible'];
+    $form['pin']         = (string) $entry['pin'];
     $form['created']     = dt_to_input($entry['created_at']);
 
     foreach (entry_media((int) $entry['id']) as $position => $item) {
@@ -68,6 +70,7 @@ if (is_post()) {
 
     $form['body_format'] = post_str('body_format') === 'pre' ? 'pre' : 'wrap';
     $form['visible']     = post_int('visible') === 1 ? 1 : 0;
+    $form['pin']         = post_str('pin');
     $form['created']     = post_str('created');
 
     // Both fields must be valid UTF-8; control characters are dropped and
@@ -94,6 +97,13 @@ if (is_post()) {
     // Preformatted text keeps every space and line break; wrapped text only
     // loses stray whitespace at either end of the whole field.
     $body = $form['body_format'] === 'pre' ? $form['body'] : trim($form['body']);
+
+    // Blank means not pinned.
+    $pin = $form['pin'] === '' ? 0 : filter_var($form['pin'], FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 0, 'max_range' => MAX_PIN]]);
+    if ($pin === false) {
+        $errors[] = 'Pin must be a whole number from 0 to ' . MAX_PIN . '.';
+    }
 
     $createdUtc = dt_from_input($form['created']);
     if ($createdUtc === null) {
@@ -174,6 +184,7 @@ if (is_post()) {
                 'body'        => $body !== '' ? $body : null,
                 'body_format' => $form['body_format'],
                 'visible'     => $form['visible'],
+                'pin'         => (int) $pin,
                 'created_at'  => $createdUtc,
             ],
             $mediaIds,
@@ -279,6 +290,14 @@ page_head($title, 'entries');
           </label>
         </div>
       </div>
+
+      <label class="field">
+        <span class="field-label">Pin to the front page</span>
+        <input type="number" name="pin" value="<?= h($form['pin']) ?>"
+               min="0" max="<?= MAX_PIN ?>" step="1" inputmode="numeric">
+        <span class="hint hint-block">0 keeps it in the dated list. Above 0, it sits at the top
+          of the gopher front page instead: higher numbers first, ties newest first.</span>
+      </label>
 
       <label class="field">
         <span class="field-label">Created</span>

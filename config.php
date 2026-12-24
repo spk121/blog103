@@ -41,6 +41,7 @@ define('THROTTLE_FILE', DATA_DIR . '/login-throttle.json');
 
 const MAX_MEDIA_PER_ENTRY = 4;
 const MAX_LINKS_PER_ENTRY = 4;
+const MAX_PIN = 999;                    // highest pin rank; 0 = not pinned
 const MAX_UPLOAD_BYTES = 33554432;      // 32 MB per file
 const MAX_TITLE_CHARS = 200;
 const MAX_BODY_CHARS = 200000;          // roughly 30,000 words

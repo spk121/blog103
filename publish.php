@@ -53,7 +53,8 @@ page_title('Publish to gopher');
 
     <dl class="facts">
       <dt>Public entries</dt>
-      <dd><?= (int) $preview['entries'] ?></dd>
+      <dd><?= (int) $preview['entries'] ?><?php if ($preview['pinned'] > 0): ?>,
+          <?= (int) $preview['pinned'] ?> pinned to the top of page 1<?php endif; ?></dd>
 
       <dt>Menu pages</dt>
       <dd><?= (int) $preview['pages'] ?> at <?= GOPHER_ENTRIES_PER_PAGE ?> entries each</dd>
