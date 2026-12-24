@@ -311,14 +311,22 @@ function gopher_build(string $root): array
 
     // Pinned entries sit at the top of page 1, highest pin first, ties
     // newest first. They are left out of the dated list and its pages.
-    $pinned = db()->query(
-        'SELECT * FROM entries WHERE visible = 1 AND pin > 0
-         ORDER BY pin DESC, created_at DESC, id DESC'
+    // One query, split here, so an entry saved mid-publish can't land in
+    // both lists or neither.
+    $pinned = [];
+    $entries = [];
+    $all = db()->query(
+        'SELECT * FROM entries WHERE visible = 1 ORDER BY created_at DESC, id DESC'
     )->fetchAll();
-    $entries = db()->query(
-        'SELECT * FROM entries WHERE visible = 1 AND pin = 0
-         ORDER BY created_at DESC, id DESC'
-    )->fetchAll();
+    foreach ($all as $entry) {
+        if ((int) $entry['pin'] > 0) {
+            $pinned[] = $entry;
+        } else {
+            $entries[] = $entry;
+        }
+    }
+    // usort is stable, so equal pins keep the newest-first order.
+    usort($pinned, static fn(array $a, array $b): int => (int) $b['pin'] <=> (int) $a['pin']);
 
     $pages = max(1, (int) ceil(count($entries) / GOPHER_ENTRIES_PER_PAGE));
     $copied = [];
