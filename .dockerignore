@@ -1,11 +1,13 @@
 .git
 .gitignore
 .github
+.dockerignore
 Dockerfile
 docker-entrypoint.sh
 README.md
 LICENSE
 *.log
+tests/
 
 data/
 uploads/
