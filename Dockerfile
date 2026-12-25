@@ -1,5 +1,8 @@
 FROM php:8.2-apache-bookworm
 
+# Ties the published image to its repository on GitHub.
+LABEL org.opencontainers.image.source=https://github.com/spk121/blog103
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         gophernicus \

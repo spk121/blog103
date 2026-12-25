@@ -1,0 +1,86 @@
+name: Container
+
+# Runs when "Checks" finishes for a push to master, and only goes on if it
+# passed. GitHub uses the copy of this file on the default branch.
+on:
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+    branches: [master]
+
+# One at a time, so that two runs cannot publish in the wrong order.
+concurrency:
+  group: container
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  container:
+    # "push" keeps out pull requests from a fork's own master branch.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # An account that exists only for this run.
+      BLOG_USER: ci
+      BLOG_PASSWORD: only-for-this-run
+    steps:
+      - name: Check out the commit that passed
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0    # all history and tags, to find the version
+          persist-credentials: false
+
+      - name: Install the test client
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends php-cli php-curl netcat-openbsd
+
+      - name: Build and start the container as README.md says
+        run: tests/docker/start.sh
+
+      - name: Check what is in the image
+        run: tests/docker/image.sh blog103
+
+      - name: Create the account
+        run: docker exec -u www-data blog103 php /var/www/html/setup.php "$BLOG_USER" "$BLOG_PASSWORD"
+
+      - name: Use the blog
+        run: php tests/docker/smoke.php
+
+      - name: Replace the container, keeping its volumes
+        run: tests/docker/start.sh again
+
+      - name: Check that everything is still there
+        run: php tests/docker/smoke.php again
+
+      - name: Show the logs
+        if: failure()
+        run: |
+          docker logs --tail 100 blog103 || true
+          docker exec blog103 cat /var/lib/blog103-guestbook/errors.log || true
+
+      - name: Publish the image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          latest=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/master | cut -f1)
+          if [ "$latest" != "$COMMIT" ]; then
+              echo "::notice::Not published: master has moved on to $latest, which gets its own run."
+              exit 0
+          fi
+
+          # The highest v1.2.3 tag in this commit's history, or "alpha".
+          tag=$(tests/docker/tag.sh)
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$tag"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag blog103 "$image"
+          docker push "$image"
+          echo "Published \`$image\` from $COMMIT." >> "$GITHUB_STEP_SUMMARY"

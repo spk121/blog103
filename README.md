@@ -113,6 +113,24 @@ cannot read, so `setup.php` refuses and tells you which user to use.
 The image turns `display_errors` off and logs PHP errors instead, so read them
 with `docker logs blog103`.
 
+### The published image
+
+Every change to `master` that passes the tests is published as
+`ghcr.io/spk121/blog103`, for x86-64. To use it, replace the `docker build` command
+above with these two and run the rest as shown:
+
+```bash
+docker pull ghcr.io/spk121/blog103:alpha
+docker tag ghcr.io/spk121/blog103:alpha blog103
+```
+
+The image's tag is the highest git tag of the form `v1.2.3` in the history of
+`master`, or `alpha` while there is none. Later changes to `master`
+overwrite the image under the same tag until there is a new version tag. The
+tag is looked up when the image is published, so push a new version tag
+together with its commit (`git push --atomic origin master v1.2.3`), or re-run
+the latest *Container* workflow afterwards.
+
 ## Files
 
 ```
@@ -614,6 +632,19 @@ gophernicus and xinetd from Ubuntu's packages, and then uses it:
 The first two run anywhere with `php tests/<name>.php`. The `tests/site`
 scripts add and delete entries, so they need a fresh, disposable machine or
 container; the workflow shows the order to run them in.
+
+When that passes for a push to `master`, `.github/workflows/container.yml` tests
+the Docker image and publishes it:
+
+| Script | What it does |
+| --- | --- |
+| `tests/docker/start.sh` | Runs the `docker` commands from this file's Docker section |
+| `tests/docker/image.sh` | Checks that the image has the app's files, and no tests or leftovers |
+| `tests/docker/smoke.php` | Writes, publishes and reads an entry, signs the guest book; repeated after replacing the container |
+| `tests/docker/tag.sh` | Finds the tag to publish under |
+
+A new kind of file in the app directory has to be added to the list in
+`tests/docker/image.sh`, or to `.dockerignore`.
 
 ## Import and export
 
