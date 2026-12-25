@@ -63,6 +63,8 @@ foreach ([
     'gopher://example.org/1/cgi?a=%23b'    => ['1x', '/cgi?a=#b', 'example.org', '70'],
     'gopher://example.org#notes'           => ['1x', '', 'example.org', '70'],
     'gopher://example.org/0/a%20'          => ['hx', 'URL:gopher://example.org/0/a%20', GOPHER_HOST, (string) GOPHER_PORT],
+    'gopher://example.org:0/1/a'           => ['hx', 'URL:gopher://example.org:0/1/a', GOPHER_HOST, (string) GOPHER_PORT],
+    'gopher://[2001:db8::1]/1/a'           => ['hx', 'URL:gopher://[2001:db8::1]/1/a', GOPHER_HOST, (string) GOPHER_PORT],
     'https://example.org/'                 => ['hx', 'URL:https://example.org/', GOPHER_HOST, (string) GOPHER_PORT],
 ] as $url => $fields) {
     same(implode("\t", $fields) . "\r\n", gopher_link_line('x', $url), "Menu line for $url.");

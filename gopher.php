@@ -79,11 +79,12 @@ function gopher_line(
  *
  * A gopher address is gopher://host:port/ then one character for the item
  * type, then the selector (RFC 4266). With no path it means the root menu.
- * A #fragment is for the client and not part of the selector.
+ * A #fragment is for the client and not part of the selector. An IPv6 host
+ * stays in an 'h' item, as clients disagree on how a menu should write one.
  */
 function gopher_link_line(string $display, string $url, string $indent = ''): string
 {
-    if (preg_match('#^gopher://([a-z0-9.-]+)(?::(\d{1,5}))?(?:/([^\#]*))?(?:\#.*)?$#i', $url, $m)) {
+    if (preg_match('#^gopher://([a-z0-9.-]+)(?::([1-9]\d{0,4}))?(?:/([^\#]*))?(?:\#.*)?$#i', $url, $m)) {
         $path     = rawurldecode($m[3] ?? '');
         $type     = $path === '' ? '1' : $path[0];
         $selector = substr($path, 1);
