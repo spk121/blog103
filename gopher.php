@@ -58,12 +58,45 @@ function gopher_truncate(string $text, int $width): string
  * One menu line. $indent nests an item under its entry heading; it is added
  * after cleaning so it survives whitespace collapsing.
  */
-function gopher_line(string $type, string $display, string $selector, string $indent = ''): string
-{
+function gopher_line(
+    string $type,
+    string $display,
+    string $selector,
+    string $indent = '',
+    string $host = GOPHER_HOST,
+    int $port = GOPHER_PORT
+): string {
     $display = $indent . gopher_truncate(gopher_clean($display), GOPHER_DISPLAY_WIDTH - u_strlen($indent));
 
     return $type . $display . "\t" . gopher_clean($selector)
-        . "\t" . GOPHER_HOST . "\t" . GOPHER_PORT . "\r\n";
+        . "\t" . $host . "\t" . $port . "\r\n";
+}
+
+/**
+ * The menu line for an external link. A gopher address becomes an ordinary
+ * item on that server, so any client can follow it; anything else is an 'h'
+ * item with a URL: selector.
+ *
+ * A gopher address is gopher://host:port/ then one character for the item
+ * type, then the selector (RFC 4266). With no path it means the root menu.
+ * A #fragment is for the client and not part of the selector. An IPv6 host
+ * stays in an 'h' item, as clients disagree on how a menu should write one.
+ */
+function gopher_link_line(string $display, string $url, string $indent = ''): string
+{
+    if (preg_match('#^gopher://([a-z0-9.-]+)(?::([1-9]\d{0,4}))?(?:/([^\#]*))?(?:\#.*)?$#i', $url, $m)) {
+        $path     = rawurldecode($m[3] ?? '');
+        $type     = $path === '' ? '1' : $path[0];
+        $selector = substr($path, 1);
+
+        // A selector that a menu line would change (one with search text or
+        // an outer space, say) is left for the client to work out.
+        if (preg_match('/^[0-9A-Za-z+:;<]$/', $type) && gopher_clean($selector) === $selector) {
+            return gopher_line($type, $display, $selector, $indent, $m[1], (int) (($m[2] ?? '') ?: 70));
+        }
+    }
+
+    return gopher_line('h', $display, 'URL:' . $url, $indent);
 }
 
 /**
@@ -286,12 +319,7 @@ function gopher_entry_block(array $entry, bool $pinnedEntry, string $root, array
     // Then the outside world.
     foreach (entry_links($id) as $link) {
         $label = trim((string) ($link['label'] ?? ''));
-        $block .= gopher_line(
-            'h',
-            gopher_tidy($label !== '' ? $label : $link['url']),
-            'URL:' . $link['url'],
-            '  '
-        );
+        $block .= gopher_link_line(gopher_tidy($label !== '' ? $label : $link['url']), $link['url'], '  ');
     }
 
     $block .= gopher_info();

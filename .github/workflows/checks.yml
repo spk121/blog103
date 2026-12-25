@@ -1,0 +1,74 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # An account that exists only for this run.
+      BLOG_USER: ci
+      BLOG_PASSWORD: only-for-this-run
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install PHP, SQLite, Apache and gophernicus
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            apache2 libapache2-mod-php php-cli php-curl php-mbstring php-sqlite3 \
+            sqlite3 gophernicus xinetd
+          php --version
+
+      - name: Check PHP syntax
+        run: git ls-files -z '*.php' | xargs -0 -n1 php -l
+
+      - name: Test the guest book rules
+        run: php tests/guestbook.php
+
+      - name: Test import and export
+        run: php tests/port.php
+
+      - name: Install the blog
+        run: sudo tests/site/install.sh
+
+      - name: Create the account and database with setup.php
+        working-directory: /var/www/blog103
+        run: |
+          sudo -u www-data php setup.php "$BLOG_USER" "$BLOG_PASSWORD"
+          sudo -u www-data sqlite3 data/blog.sqlite .tables
+
+      - name: Add content to the database
+        working-directory: /var/www/blog103
+        run: sudo -u www-data php tests/site/content.php
+
+      - name: Start the web server
+        run: sudo service apache2 restart
+
+      - name: Sign in, edit entries and publish in the admin pages
+        run: php tests/site/web.php
+
+      - name: Start the gopher server
+        run: sudo service xinetd restart
+
+      - name: Read the published site over gopher
+        run: php tests/site/gopher.php
+
+      - name: Sign and read the guest book over gopher
+        working-directory: /var/www/blog103
+        run: sudo -u www-data --preserve-env=BLOG_USER,BLOG_PASSWORD php tests/site/guestbook.php
+
+      - name: Show the logs
+        if: failure()
+        run: |
+          sudo tail -n 50 /var/log/apache2/blog103-error.log /var/log/apache2/error.log || true
+          sudo tail -n 50 /var/lib/blog103-guestbook/errors.log || true
+          sudo journalctl --no-pager -n 50 -u apache2 -u xinetd || true
+          sudo find /var/www/blog103/gopher -ls || true
