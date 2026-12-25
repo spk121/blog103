@@ -117,11 +117,14 @@ with `docker logs blog103`.
 
 Every change to `master` that passes the tests is published as
 `ghcr.io/spk121/blog103`, for x86-64. To use it, replace the `docker build` command
-above with these two and run the rest as shown:
+above with these and run the rest as shown. Set `tag` to the newest version on
+the [package's page](https://github.com/spk121/blog103/pkgs/container/blog103),
+or to `alpha` while there is no version; `alpha` is not updated after that.
 
 ```bash
-docker pull ghcr.io/spk121/blog103:alpha
-docker tag ghcr.io/spk121/blog103:alpha blog103
+tag=alpha
+docker pull ghcr.io/spk121/blog103:$tag
+docker tag ghcr.io/spk121/blog103:$tag blog103
 ```
 
 The image's tag is the highest git tag of the form `v1.2.3` in the history of

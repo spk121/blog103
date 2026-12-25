@@ -62,7 +62,11 @@ jobs:
           docker logs --tail 100 blog103 || true
           docker exec blog103 cat /var/lib/blog103-guestbook/errors.log || true
 
+      # The time limit keeps a slow upload from finishing after a newer one: a
+      # newer commit has to get through Checks and the steps above first,
+      # which takes longer than this.
       - name: Publish the image
+        timeout-minutes: 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
