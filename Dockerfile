@@ -1,4 +1,4 @@
-FROM php:8.2-apache-bookworm
+FROM php:8.6-apache-bookworm
 
 # Ties the published image to its repository on GitHub.
 LABEL org.opencontainers.image.source=https://github.com/spk121/blog103
