@@ -9,6 +9,8 @@ declare(strict_types=1);
  *   entries/<anything>.txt   one entry per file
  *   media/<name>             a media file
  *   media/<name>.meta        optional notes about it
+ * Files may be in subdirectories of entries/ and media/, whose names mean
+ * nothing. Export makes one for each year.
  *
  * An entry file is "Key: value" header lines, a blank line, then the text
  * exactly as written:

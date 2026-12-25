@@ -10,7 +10,9 @@ declare(strict_types=1);
  * Each PATH is either
  *  - a directory laid out like an export: entries/*.txt and/or media/<file>
  *    with optional <file>.meta. Every media file in it is imported, attached
- *    to an entry or not.
+ *    to an entry or not. Files may also be in subdirectories of entries/ and
+ *    media/, to any depth, whatever those are called. It makes no difference
+ *    to the import. Subdirectories that are links are refused.
  *  - a single entry .txt file, e.g. one written by hand. Its Media: lines
  *    name files in the same directory as the .txt file; only those are
  *    imported.
@@ -43,25 +45,83 @@ if ($paths === [] || array_filter($paths, static fn($p) => str_starts_with($p, '
     exit(2);
 }
 
-/** Plain files in a directory, sorted, skipping hidden ones such as .DS_Store. */
+/**
+ * The plain files in a directory and all its subdirectories, as paths,
+ * skipping anything hidden, such as .DS_Store. Subdirectories only keep
+ * things tidy: their names mean nothing, and the files are sorted by name
+ * as if they were all in one directory. A subdirectory that is a link, or
+ * that may not be read, is reported rather than quietly left out.
+ */
 function import_list(string $dir, array &$errors): array
 {
     if (!is_dir($dir)) {
         return [];
     }
-    $names = [];
-    foreach (scandir($dir) ?: [] as $name) {
+    $paths = import_walk($dir, $errors);
+    usort($paths, static fn(string $a, string $b): int =>
+        strcmp(basename($a), basename($b)) ?: strcmp($a, $b));
+    return $paths;
+}
+
+function import_walk(string $dir, array &$errors): array
+{
+    if (!is_readable($dir) || !is_executable($dir)) {
+        $errors[] = $dir . ': this directory may not be read. Check its permissions.';
+        return [];
+    }
+    $names = @scandir($dir);
+    if ($names === false) {
+        $errors[] = $dir . ': this directory could not be read.';
+        return [];
+    }
+    $paths = [];
+    foreach ($names as $name) {
+        $path = $dir . '/' . $name;
         if ($name[0] === '.') {
             continue;
         }
-        if (!is_file($dir . '/' . $name)) {
-            $errors[] = $dir . '/' . $name . ': is not a plain file; subdirectories are not read.';
-            continue;
+        if (is_file($path)) {
+            $paths[] = $path;
+        } elseif (is_link($path)) {
+            $errors[] = $path . ': is a link, and only links to files are followed.';
+        } elseif (is_dir($path)) {
+            array_push($paths, ...import_walk($path, $errors));
+        } else {
+            $errors[] = $path . ': is not a plain file or a directory.';
         }
-        $names[] = $name;
     }
-    sort($names, SORT_STRING);
-    return $names;
+    return $paths;
+}
+
+/**
+ * Media files and their .meta files by name, wherever they are under media/.
+ * Entries name media without a directory, so one name must mean one file.
+ * Copies are fine: the same bytes, or .meta files that say the same thing.
+ */
+function import_index(array $paths, array &$errors): array
+{
+    $index = [];
+    foreach ($paths as $path) {
+        $name = basename($path);
+        if (!isset($index[$name])) {
+            $index[$name] = $path;
+        } elseif (hash_file('sha256', $path) === hash_file('sha256', $index[$name])) {
+            continue;
+        } elseif (str_ends_with($name, '.meta')) {
+            // Export's comment line can differ between copies, so compare the fields.
+            $first  = port_parse_meta(import_read($index[$name]), $index[$name]);
+            $second = port_parse_meta(import_read($path), $path);
+            array_push($errors, ...$first['errors'], ...$second['errors']);
+            if ($first['errors'] === [] && $second['errors'] === [] && $first['meta'] !== $second['meta']) {
+                $errors[] = $path . ': disagrees with ' . $index[$name]
+                    . ' about the same media file. Keep only one of them.';
+            }
+        } else {
+            $errors[] = $path . ': has the same name as ' . $index[$name]
+                . ', but is a different file. Rename one of them.';
+        }
+    }
+    return $index;
 }
 
 function import_read(string $path): string
@@ -86,10 +146,10 @@ $media = [];
 $entries = [];
 
 /**
- * Check one media file, reading the <file>.meta beside it if there is one.
+ * Check one media file, reading its .meta file if there is one.
  * Returns its key, or null if it was refused (the reason is in $errors).
  */
-function import_media_file(string $path, array &$media, array &$errors): ?string
+function import_media_file(string $path, ?string $metaPath, array &$media, array &$errors): ?string
 {
     $real = (string) realpath($path);
     if (isset($media[$real])) {
@@ -110,8 +170,8 @@ function import_media_file(string $path, array &$media, array &$errors): ?string
         'hash'          => hash_file('sha256', $path),
     ];
 
-    if (is_file($path . '.meta')) {
-        $parsed = port_parse_meta(import_read($path . '.meta'), $path . '.meta');
+    if ($metaPath !== null) {
+        $parsed = port_parse_meta(import_read($metaPath), $metaPath);
         if ($parsed['errors'] !== []) {
             array_push($errors, ...$parsed['errors']);
             return null;
@@ -124,8 +184,12 @@ function import_media_file(string $path, array &$media, array &$errors): ?string
     return $real;
 }
 
-/** Parse an entry file and resolve its Media: lines against $mediaDir, then the library. */
-function import_entry_file(string $path, string $mediaDir, array &$media, array &$entries, array &$errors): void
+/**
+ * Parse an entry file and resolve its Media: lines, first with $find, which
+ * takes a file name and returns its path or null, then in the library.
+ * $mediaDir is only for the error message.
+ */
+function import_entry_file(string $path, string $mediaDir, callable $find, array &$media, array &$entries, array &$errors): void
 {
     $parsed = port_parse_entry(import_read($path), $path);
     $ok     = $parsed['errors'] === [];
@@ -138,8 +202,8 @@ function import_entry_file(string $path, string $mediaDir, array &$media, array 
         if ($name !== basename($name) || $name[0] === '.') {
             $errors[] = $at . 'Media must be a plain file name, without any directory part.';
             $ok = false;
-        } elseif (is_file($mediaDir . '/' . $name)) {
-            $key = import_media_file($mediaDir . '/' . $name, $media, $errors);
+        } elseif (($file = $find($name)) !== null) {
+            $key = import_media_file($file, $find($name . '.meta'), $media, $errors);
             $ok  = $ok && $key !== null;
             $refs[] = 'file:' . $key;
         } elseif (($existing = media_find_by_filename($name)) !== null) {
@@ -163,7 +227,9 @@ foreach ($paths as $path) {
             $errors[] = $path . ': only entry .txt files, or directories, can be imported.';
             continue;
         }
-        import_entry_file($path, dirname($path), $media, $entries, $errors);
+        $beside = static fn(string $name): ?string =>
+            is_file(dirname($path) . '/' . $name) ? dirname($path) . '/' . $name : null;
+        import_entry_file($path, dirname($path), $beside, $media, $entries, $errors);
         continue;
     }
 
@@ -173,20 +239,23 @@ foreach ($paths as $path) {
     }
 
     // Every media file in the directory goes into the library.
-    foreach (import_list($path . '/media', $errors) as $name) {
+    $index = import_index(import_list($path . '/media', $errors), $errors);
+    $find  = static fn(string $name): ?string => $index[$name] ?? null;
+    foreach ($index as $name => $file) {
+        $name = (string) $name;     // PHP turns a key such as "2024" into a number
         if (!str_ends_with($name, '.meta')) {
-            import_media_file($path . '/media/' . $name, $media, $errors);
-        } elseif (!is_file($path . '/media/' . substr($name, 0, -strlen('.meta')))) {
-            $errors[] = $path . '/media/' . $name . ': there is no media file beside it for it to describe.';
+            import_media_file($file, $find($name . '.meta'), $media, $errors);
+        } elseif ($find(substr($name, 0, -strlen('.meta'))) === null) {
+            $errors[] = $file . ': there is no media file in ' . $path . '/media for it to describe.';
         }
     }
 
-    foreach (import_list($path . '/entries', $errors) as $name) {
-        if (!str_ends_with($name, '.txt')) {
-            $errors[] = $path . '/entries/' . $name . ': only .txt files are read from entries/. Rename it or move it out.';
+    foreach (import_list($path . '/entries', $errors) as $file) {
+        if (!str_ends_with($file, '.txt')) {
+            $errors[] = $file . ': only .txt files are read from entries/. Rename it or move it out.';
             continue;
         }
-        import_entry_file($path . '/entries/' . $name, $path . '/media', $media, $entries, $errors);
+        import_entry_file($file, $path . '/media', $find, $media, $entries, $errors);
     }
 }
 
