@@ -239,14 +239,17 @@ function fmt_bytes(int $bytes): string
     return round($value, $value < 10 ? 1 : 0) . ' ' . $unit;
 }
 
-/** Accept only absolute http(s) URLs. Returns null if the URL is unusable. */
+/**
+ * Accept only absolute http(s) and gopher URLs; one with no scheme gets
+ * https. Returns null if the URL is unusable.
+ */
 function clean_url(string $url): ?string
 {
     $url = trim($url);
     if ($url === '') {
         return null;
     }
-    if (!preg_match('#^https?://#i', $url)) {
+    if (!preg_match('#^(?:https?|gopher)://#i', $url)) {
         $url = 'https://' . $url;
     }
     if (filter_var($url, FILTER_VALIDATE_URL) === false) {

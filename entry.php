@@ -167,7 +167,7 @@ if (is_post()) {
 
         $clean = clean_url($url);
         if ($clean === null) {
-            $errors[] = 'Link ' . ($slot + 1) . ' is not a usable web address.';
+            $errors[] = 'Link ' . ($slot + 1) . ' is not a usable web or gopher address.';
             continue;
         }
 
@@ -347,7 +347,7 @@ page_head($title, 'entries');
 
     <section class="panel">
       <h2>Links</h2>
-      <p class="panel-note">Up to <?= MAX_LINKS_PER_ENTRY ?> addresses elsewhere on the web.</p>
+      <p class="panel-note">Up to <?= MAX_LINKS_PER_ENTRY ?> web or gopher addresses.</p>
       <?php for ($slot = 0; $slot < MAX_LINKS_PER_ENTRY; $slot++): ?>
         <div class="linkrow">
           <label class="field">

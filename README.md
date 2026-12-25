@@ -437,7 +437,8 @@ characters of the file, with whitespace flattened to fit on one line.
 | Image | `I`, or `g` for GIF | |
 | Sound | `s` | |
 | Video | `;` | Conventional rather than in RFC 1436; clients that don't know it still offer a download |
-| External link | `h` with a `URL:` selector | The usual way to put a web link in a gopher menu |
+| Web link | `h` with a `URL:` selector | The usual way to put a web link in a gopher menu |
+| Gopher link | The type in its address | `gopher://host/1/path` becomes a type `1` item on that host |
 | Heading and spacing | `i` | Not in RFC 1436 either, but universally supported |
 
 Change `GOPHER_MEDIA_TYPES` in `config.php` if you would rather serve media as
@@ -594,6 +595,26 @@ be written). Until the directory exists, the menu says the guest book is
 not set up yet. Republish after moving PHP or the blog: the script's path to
 both is written in at publish time.
 
+## Tests
+
+Every push and pull request runs `.github/workflows/checks.yml` on GitHub's
+Ubuntu runner. It installs the blog as described above, with Apache,
+gophernicus and xinetd from Ubuntu's packages, and then uses it:
+
+| Script | What it checks |
+| --- | --- |
+| `tests/guestbook.php` | The guest book's rules, swear filter and rate limits |
+| `tests/port.php` | Import and export, on a scratch copy of the app |
+| `tests/site/install.sh` | Not a test: sets up the site that the ones below use |
+| `tests/site/content.php` | Adding entries, media and links straight to the database |
+| `tests/site/web.php` | Signing in, creating, editing and deleting entries, uploading, publishing |
+| `tests/site/gopher.php` | The published site as served: menus, item types, articles, files |
+| `tests/site/guestbook.php` | Signing and reading the guest book over gopher, and deleting an entry |
+
+The first two run anywhere with `php tests/<name>.php`. The `tests/site`
+scripts add and delete entries, so they need a fresh, disposable machine or
+container; the workflow shows the order to run them in.
+
 ## Import and export
 
 `export.php` writes every entry and media file out as ordinary files you can
@@ -747,7 +768,7 @@ The tide was out for most of the afternoon...
   preformatted text survives a round trip byte for byte.
 - Files must be UTF-8. CRLF line endings and a byte-order mark are fine.
 - The same rules as the editor apply: length limits, control characters
-  removed, wrapped text trimmed, and only web addresses accepted for links.
+  removed, wrapped text trimmed, and only web and gopher addresses accepted for links.
 
 ### Media metadata files
 
