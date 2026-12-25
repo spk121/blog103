@@ -12,9 +12,13 @@ declare(strict_types=1);
  * export is complete, so a DIR that exists is always a whole export. That
  * matters for scheduled backups: a crash or a full disk leaves no DIR,
  * rather than a partial one that looks fine. It receives
- *   DIR/entries/2026-08-28-0007.txt   one per entry, drafts included
- *   DIR/media/<file>                  each library file, byte for byte
- *   DIR/media/<file>.meta             its original name and upload time
+ *   DIR/entries/2026/2026-08-28-0007.txt   one per entry, drafts included
+ *   DIR/media/2026/<file>                  each library file, byte for byte
+ *   DIR/media/2026/<file>.meta             its original name and upload time
+ *
+ * The years are when each entry was created and each file uploaded, in
+ * APP_TIMEZONE. They only keep directories to a browsable size: import.php
+ * ignores them.
  *
  * The format is described in port.php and in README.md.
  */
@@ -48,15 +52,28 @@ foreach ([$dir . '/entries', $dir . '/media'] as $sub) {
 /** Remove the unfinished export. Only ever called on the directory made above. */
 function export_discard(string $dir): void
 {
-    foreach (['entries', 'media'] as $sub) {
-        foreach (scandir($dir . '/' . $sub) ?: [] as $name) {
-            if ($name !== '.' && $name !== '..') {
-                @unlink($dir . '/' . $sub . '/' . $name);
-            }
+    foreach (scandir($dir) ?: [] as $name) {
+        if ($name === '.' || $name === '..') {
+            continue;
         }
-        @rmdir($dir . '/' . $sub);
+        $path = $dir . '/' . $name;
+        if (is_dir($path) && !is_link($path)) {
+            export_discard($path);
+        } else {
+            @unlink($path);
+        }
     }
     @rmdir($dir);
+}
+
+/** The subdirectory of $dir for a stored UTC time's local year, made if needed. */
+function export_year_dir(string $dir, string $utc): string
+{
+    $path = $dir . '/' . fmt_datetime($utc, 'Y');
+    if (!is_dir($path) && !mkdir($path, 0755)) {
+        throw new RuntimeException('Cannot create ' . $path);
+    }
+    return $path;
 }
 
 function export_write(string $path, string $contents): void
@@ -78,7 +95,7 @@ try {
             $id   = (int) $entry['id'];
             $name = sprintf('%s-%04d.txt', fmt_datetime($entry['created_at'], 'Y-m-d'), $id);
             export_write(
-                $dir . '/entries/' . $name,
+                export_year_dir($dir . '/entries', $entry['created_at']) . '/' . $name,
                 port_format_entry($entry, entry_media($id), entry_links($id))
             );
         }
@@ -87,7 +104,6 @@ try {
         $copied = 0;
         foreach ($media as $item) {
             $source = UPLOAD_DIR . '/' . $item['filename'];
-            $target = $dir . '/media/' . $item['filename'];
 
             // A file missing from the live blog is the blog's problem: say so, and
             // still keep the rest of the backup. Failing to *write* the backup
@@ -98,6 +114,7 @@ try {
                     . 'missing from ' . UPLOAD_DIR . '. Entries that use it still name it.';
                 continue;
             }
+            $target = export_year_dir($dir . '/media', $item['uploaded_at']) . '/' . $item['filename'];
             if (!@copy($source, $target) || filesize($target) !== filesize($source)) {
                 throw new RuntimeException('Cannot copy ' . $source . ' to ' . $target);
             }

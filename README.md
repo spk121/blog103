@@ -689,15 +689,26 @@ Notes:
 ### The directory
 
 ```
-entries/2026-08-28-0007.txt          one file per entry, drafts included
-media/20260828-1f3a....png           a media file, byte for byte
-media/20260828-1f3a....png.meta      optional notes about it
+entries/2026/2026-08-28-0007.txt          one file per entry, drafts included
+media/2026/20260828-1f3a....png           a media file, byte for byte
+media/2026/20260828-1f3a....png.meta      optional notes about it
 ```
 
-Export names entry files after their date and id. When importing a
-directory, every `.txt` file in `entries/` is read, whatever it is called,
-and every file in `media/` goes into the library, whether an entry uses it
-or not. Hidden files such as `.DS_Store` are ignored. Anything else is
+Export names entry files after their date and id, and sorts files into a
+subdirectory for each year: the year an entry was created, or a media file
+was uploaded. This keeps directories small enough to browse on sites such as
+GitHub, which lists at most 1,000 files in one directory.
+
+Import ignores subdirectories' names. It reads the files in `entries/` and
+`media/` and in every subdirectory below them as if they were all in one
+directory, so sort them however you like, or not at all. `Media:` lines still
+give just a file name. Two different media files with the same name are an
+error, wherever they are, and so is a subdirectory that is a link or that
+cannot be read. Hidden subdirectories are ignored.
+
+When importing a directory, every `.txt` file in `entries/` is read, whatever
+it is called, and every file in `media/` goes into the library, whether an
+entry uses it or not. Hidden files such as `.DS_Store` are ignored. Anything else is
 reported as an error.
 
 ### Entry files
@@ -724,7 +735,7 @@ The tide was out for most of the afternoon...
 | `Format` | no | `wrap` (the default) or `pre`; see [Entry text](#entry-text) |
 | `Visible` | no | `yes` or `no` (the default, so imports arrive as drafts unless they say otherwise) |
 | `Pin` | no | `0` (the default, not pinned) up to `MAX_PIN`; see [Pinned entries](#pinned-entries). Export writes it only for pinned entries |
-| `Media` | no | A file name: in `media/` for a directory import, beside the `.txt` file for a single-file import, or else the stored name of a file already in the library. No directory parts. Up to four lines, in display order |
+| `Media` | no | A file name: in `media/` or a subdirectory of it for a directory import, beside the `.txt` file for a single-file import, or else the stored name of a file already in the library. No directory parts. Up to four lines, in display order |
 | `Link` | no | An address, then optionally a space and the link text. Up to four lines |
 
 - Field names are not case-sensitive, and lines starting with `#` are
@@ -738,8 +749,8 @@ The tide was out for most of the afternoon...
 
 ### Media metadata files
 
-`<file>.meta` sits next to the media file it describes. Both fields are
-optional, and so is the whole file:
+`<file>.meta` describes the media file of the same name, and normally sits
+next to it. Both fields are optional, and so is the whole file:
 
 ```
 # image/png, 1.2 MB, attached to entries 7, 9
