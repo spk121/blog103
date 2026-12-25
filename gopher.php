@@ -79,18 +79,18 @@ function gopher_line(
  *
  * A gopher address is gopher://host:port/ then one character for the item
  * type, then the selector (RFC 4266). With no path it means the root menu.
+ * A #fragment is for the client and not part of the selector.
  */
 function gopher_link_line(string $display, string $url, string $indent = ''): string
 {
-    if (preg_match('#^gopher://([a-z0-9.-]+)(?::(\d{1,5}))?(?:/(.*))?$#i', $url, $m)) {
+    if (preg_match('#^gopher://([a-z0-9.-]+)(?::(\d{1,5}))?(?:/([^\#]*))?(?:\#.*)?$#i', $url, $m)) {
         $path     = rawurldecode($m[3] ?? '');
         $type     = $path === '' ? '1' : $path[0];
         $selector = substr($path, 1);
 
-        // An address a menu line cannot carry (one with search text, say)
-        // is left for the client to work out.
-        if (preg_match('/^[0-9A-Za-z+:;<]$/', $type) && !preg_match('/[\x00-\x1F\x7F]/', $selector)
-            && preg_match('//u', $selector)) {
+        // A selector that a menu line would change (one with search text or
+        // an outer space, say) is left for the client to work out.
+        if (preg_match('/^[0-9A-Za-z+:;<]$/', $type) && gopher_clean($selector) === $selector) {
             return gopher_line($type, $display, $selector, $indent, $m[1], (int) (($m[2] ?? '') ?: 70));
         }
     }
