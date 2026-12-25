@@ -1,7 +1,8 @@
-# Blog admin
+# Blog 103
 
-The content-creation half of a single-author blog: PHP, SQLite, no framework,
-no build step, no dependencies to install.
+This is a Gopher blog static site generator.  The actual generator is
+a PHP webapp, so you can edit the site on the web and then publish
+it as a static gopher site.
 
 It gives you four screens behind one login — a list of entries, an editor, a
 media library, and a publish button that renders everything into a static
@@ -9,7 +10,7 @@ media library, and a publish button that renders everything into a static
 
 ## Requirements
 
-- PHP 8.1 or newer, with `pdo_sqlite`, `fileinfo`, `session` and `json`
+- PHP 8.6 or newer, with `pdo_sqlite`, `fileinfo`, `session` and `json`
 - `mbstring` is used when present but is not required
 - Apache with `.htaccess` enabled, or the nginx equivalent (see [Locking down
   the directories](#locking-down-the-directories))
