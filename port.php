@@ -237,7 +237,7 @@ function port_parse_entry(string $text, string $file): array
                 $clean = strlen($url) <= MAX_LINK_URL_BYTES ? clean_url($url) : null;
 
                 if ($clean === null) {
-                    $errors[] = $at . '"' . $url . '" is not a usable web address.';
+                    $errors[] = $at . '"' . $url . '" is not a usable web or gopher address.';
                 } elseif (u_strlen($label) > MAX_LINK_LABEL_CHARS) {
                     $errors[] = $at . 'the link text is longer than ' . MAX_LINK_LABEL_CHARS . ' characters.';
                 } else {
