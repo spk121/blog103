@@ -69,8 +69,13 @@ function import_walk(string $dir, array &$errors): array
         $errors[] = $dir . ': this directory may not be read. Check its permissions.';
         return [];
     }
+    $names = @scandir($dir);
+    if ($names === false) {
+        $errors[] = $dir . ': this directory could not be read.';
+        return [];
+    }
     $paths = [];
-    foreach (scandir($dir) ?: [] as $name) {
+    foreach ($names as $name) {
         $path = $dir . '/' . $name;
         if ($name[0] === '.') {
             continue;
@@ -90,8 +95,8 @@ function import_walk(string $dir, array &$errors): array
 
 /**
  * Media files and their .meta files by name, wherever they are under media/.
- * Entries name media without a directory, so one name must mean one file;
- * identical copies are fine.
+ * Entries name media without a directory, so one name must mean one file.
+ * Copies are fine: the same bytes, or .meta files that say the same thing.
  */
 function import_index(array $paths, array &$errors): array
 {
@@ -100,7 +105,18 @@ function import_index(array $paths, array &$errors): array
         $name = basename($path);
         if (!isset($index[$name])) {
             $index[$name] = $path;
-        } elseif (hash_file('sha256', $path) !== hash_file('sha256', $index[$name])) {
+        } elseif (hash_file('sha256', $path) === hash_file('sha256', $index[$name])) {
+            continue;
+        } elseif (str_ends_with($name, '.meta')) {
+            // Export's comment line can differ between copies, so compare the fields.
+            $first  = port_parse_meta(import_read($index[$name]), $index[$name]);
+            $second = port_parse_meta(import_read($path), $path);
+            array_push($errors, ...$first['errors'], ...$second['errors']);
+            if ($first['errors'] === [] && $second['errors'] === [] && $first['meta'] !== $second['meta']) {
+                $errors[] = $path . ': disagrees with ' . $index[$name]
+                    . ' about the same media file. Keep only one of them.';
+            }
+        } else {
             $errors[] = $path . ': has the same name as ' . $index[$name]
                 . ', but is a different file. Rename one of them.';
         }

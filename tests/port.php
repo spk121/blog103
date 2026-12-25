@@ -6,7 +6,12 @@ declare(strict_types=1);
  * the app:  php tests/port.php
  */
 
-$tmp = sys_get_temp_dir() . '/blog103-port-' . bin2hex(random_bytes(8));
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit("This script runs from the command line only.\n");
+}
+
+$tmp = realpath(sys_get_temp_dir()) . '/blog103-port-' . bin2hex(random_bytes(8));
 mkdir($tmp, 0700);
 $app = $tmp . '/app';
 mkdir($app);
@@ -33,6 +38,19 @@ function check(bool $condition, string $message): void
     if (!$condition) {
         throw new RuntimeException($message);
     }
+}
+
+// The copied config.php may be a real blog's. Go no further if it keeps its
+// data at a fixed path, because the imports below would then write there.
+$paths = json_decode((string) shell_exec(implode(' ', array_map('escapeshellarg', [
+    PHP_BINARY, '-r',
+    'define("CONFIG_ONLY", true); require $argv[1]; echo json_encode([DATA_DIR, UPLOAD_DIR, DB_FILE]);',
+    "$app/config.php",
+]))), true);
+if ($paths !== ["$app/data", "$app/uploads", "$app/data/blog.sqlite"]) {
+    fwrite(STDERR, "config.php sets its own DATA_DIR, UPLOAD_DIR or DB_FILE, so these tests would write\n"
+        . "to a real blog. Run them from a copy with the default paths.\n");
+    exit(1);
 }
 
 /** @return array{0: int, 1: string} exit status and output */
@@ -128,6 +146,20 @@ check($status === 0 && str_contains($out, 'Imported 1 entry and 1 media file'), 
 $bad = tree('clash', ['media/x/a.png' => png(5), 'media/y/a.png' => png(6)]);
 [$status, $out] = run('import.php', $bad);
 check($status === 1 && str_contains($out, 'has the same name as'), "Name clash: $out");
+
+// Copies of a .meta file may differ in their comments, but not in what they say.
+$copies = tree('copies', [
+    'media/x/a.png' => png(1), 'media/x/a.png.meta' => "# attached to entry 1\nOriginal-Name: a.png\n",
+    'media/y/a.png' => png(1), 'media/y/a.png.meta' => "# attached to entry 2\nOriginal-Name: a.png\n",
+]);
+[$status, $out] = run('import.php', '--dry-run', $copies);
+check($status === 0, "Copies of a .meta file: $out");
+file_put_contents("$copies/media/y/a.png.meta", "Original-Name: other.png\n");
+[$status, $out] = run('import.php', '--dry-run', $copies);
+check($status === 1 && str_contains($out, 'Keep only one'), "Conflicting .meta files: $out");
+file_put_contents("$copies/media/y/a.png.meta", "Nonsense: yes\n");
+[$status, $out] = run('import.php', '--dry-run', $copies);
+check($status === 1 && str_contains($out, 'unknown field'), "Invalid .meta copy: $out");
 
 $bad = tree('orphan', ['media/x/a.png.meta' => "Original-Name: a.png\n"]);
 [$status, $out] = run('import.php', $bad);

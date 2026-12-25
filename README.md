@@ -127,6 +127,7 @@ export.php      CLI export of entries and media to plain files
 port.php        the plain-file format that import and export share
 cli.php         shared start-up for the CLI scripts: no HTTP, right user
 tools/          converters from old blog formats (deny all over HTTP)
+tests/          checks to run from the command line (deny all over HTTP)
 paginate.php    lays out auto-wrapped entry text as numbered gopher pages
 guestbook.php   the guest book: checks, swear filter, storage, gopher menu
 guestbook-cgi.php  what the gopher server runs for each guest book request
@@ -330,6 +331,7 @@ or add the rule to your nginx server block:
 ```nginx
 location ^~ /data/ { deny all; return 404; }
 location ^~ /tools/ { deny all; return 404; }
+location ^~ /tests/ { deny all; return 404; }
 
 location ^~ /uploads/ {
     add_header X-Content-Type-Options nosniff always;
