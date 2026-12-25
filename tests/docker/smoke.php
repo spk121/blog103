@@ -59,6 +59,15 @@ if (!$again) {
 }
 check(str_contains($browser->get('index.php'), ENTRY_TITLE), 'The entry is not listed.');
 
+// The uploads themselves: gopher serves copies, from another volume.
+check(preg_match('/var library = (\{.*\});/', $browser->get('entry.php'), $m) === 1, 'The editor has no list of files.');
+$library = json_decode($m[1], true, 512, JSON_THROW_ON_ERROR);
+same(2, count($library), 'Files in the library.');
+foreach ($library as $item) {
+    same(sha1_file(SAMPLES . '/' . $item['name']), sha1($browser->get($item['url'])), $item['name'] . ' over HTTP.');
+}
+passed('the uploaded pictures are served over HTTP');
+
 // --- the gopher server --------------------------------------------------
 
 $menu = gopher_menu(gopher('/'));

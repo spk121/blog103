@@ -8,10 +8,6 @@ on:
     types: [completed]
     branches: [master]
 
-# One at a time, so that two runs cannot publish in the wrong order.
-concurrency:
-  group: container
-
 permissions:
   contents: read
   packages: write
@@ -71,7 +67,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
-          latest=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/master | cut -f1)
+          # Runs may overlap or finish out of order; only master's newest commit
+          # is published.
+          latest=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/master)
+          latest=${latest%%[[:space:]]*}
           if [ "$latest" != "$COMMIT" ]; then
               echo "::notice::Not published: master has moved on to $latest, which gets its own run."
               exit 0
